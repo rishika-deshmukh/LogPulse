@@ -136,6 +136,7 @@ class KeyEvent(_Model):
     count: int
     services: list[str] = Field(default_factory=list)
     first_line_no: int
+    first_source_file: str | None = None
     first_ts: datetime | None = None
 
 
