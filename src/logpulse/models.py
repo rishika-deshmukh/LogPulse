@@ -165,7 +165,7 @@ class Signal(_Model):
 class Anomaly(_Model):
     anomaly_id: str
     dataset: str
-    detector: Literal["zscore", "isolation_forest", "novel_template", "js_drift", "hybrid"]
+    detector: Literal["zscore", "isolation_forest", "novel_template", "js_drift", "hybrid", "entity_profile"]
     classification: Classification
     severity: Severity
     score: float
@@ -183,6 +183,7 @@ class EarlyWarning(_Model):
     """An anomaly that precedes a labelled/observed failure, with lead time."""
 
     anomaly_id: str
+    warning_ts: datetime | None = None
     failure_ts: datetime | None = None
     lead_time_minutes: float | None = None
     description: str
@@ -190,12 +191,22 @@ class EarlyWarning(_Model):
 
 
 class DetectionScore(_Model):
+    dataset: str = ""
+    level: Literal["window", "entity"] = "window"
     detector: str
     precision: float
     recall: float
     f1: float
+    tp: int = 0
+    fp: int = 0
+    fn: int = 0
     false_alarms_per_day: float | None = None
+    incidents_total: int | None = None
+    incidents_detected: int | None = None
+    incidents_warned_early: int | None = None
+    early_warnings_expected_by_chance: float | None = None
     median_lead_time_min: float | None = None
+    label_line_recall: float | None = None
     windows_evaluated: int
 
 

@@ -17,7 +17,7 @@ python -m venv .venv            # Python 3.11+
 | M1 Setup & data | done |
 | M2 Ingest, parse, store | done |
 | M3 Key events, metrics, exploration | done |
-| M4 Anomaly detection + validation | — |
+| M4 Anomaly detection + validation | done |
 | M5 Agents + checkpoint report | — |
 | M6 Dashboard, packaging, sign-off | — |
 

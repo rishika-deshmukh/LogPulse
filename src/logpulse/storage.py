@@ -173,6 +173,7 @@ def connect(ds_dir: str | Path) -> duckdb.DuckDBPyConnection:
     """In-memory DuckDB with `records` and `templates` views over one dataset's Parquet."""
     d = Path(ds_dir)
     con = duckdb.connect(":memory:")
+    con.execute("SET TimeZone = 'UTC'")
     rec = (d / "records" / "*.parquet").as_posix()
     con.execute(f"CREATE VIEW records AS SELECT * FROM read_parquet('{rec}')")
     tpl = d / "templates.parquet"
