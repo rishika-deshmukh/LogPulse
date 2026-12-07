@@ -130,5 +130,83 @@ def datasets():
         console.print(d)
 
 
+@app.command()
+def download(datasets: list[str] = typer.Argument(None, help="openstack bgl hdfs hadoop ssh spark (default: openstack bgl)"),
+             keep_archive: bool = typer.Option(False, help="keep the downloaded archive")):
+    """Download + verify (md5) + extract Loghub datasets into data/raw."""
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "download_loghub.py"
+    spec = importlib.util.spec_from_file_location("download_loghub", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    argv = ["--datasets", *(datasets or ["openstack", "bgl"]), "--raw-dir", str(get_settings().raw_dir)]
+    raise typer.Exit(mod.main(argv + (["--keep-archive"] if keep_archive else [])))
+
+
+def _print_run(ins, ctx) -> None:
+    t = Table("agent", "status", "seconds", "llm", "grounded", title="agent trace")
+    for tr in ctx.trace:
+        sec = (tr.finished_at - tr.started_at).total_seconds() if tr.finished_at else 0
+        t.add_row(tr.agent, tr.status, f"{sec:.1f}", tr.llm_provider or "-",
+                  "-" if tr.grounding_passed is None else str(tr.grounding_passed))
+    console.print(t)
+    for tr in ctx.trace:
+        if tr.status == "error":
+            console.print(f"[red]{tr.agent} failed:[/] " + escape(tr.notes[0] if tr.notes else ""))
+    if ins is not None:
+        console.rule("summary")
+        console.print(escape(ins.summary))
+        if ins.narrative:
+            console.print(escape(ins.narrative), style="italic")
+        out = get_settings().logpulse_output_dir
+        console.print(f"wrote {out / 'day1_insights.json'} and {out / 'DAY1_CHECKPOINT.md'}")
+
+
+@app.command()
+def run(targets: list[str] = typer.Argument(None, help="dataset names (data/raw or parsed) or log file/dir paths; "
+                                                        "default: openstack bgl"),
+        no_llm: bool = typer.Option(False, "--no-llm", help="deterministic text only, no API calls"),
+        reparse: bool = typer.Option(False, help="re-parse even if Parquet exists"),
+        max_lines: int = typer.Option(None, help="parse at most N lines per dataset"),
+        narrate_top: int = typer.Option(3, help="LLM explanations for the top-N anomalies per dataset")):
+    """Full Day 1 pipeline: parse -> profile -> detect -> validate -> report."""
+    from .orchestrator import run_day1
+
+    ins, ctx = run_day1(targets or ["openstack", "bgl"], no_llm=no_llm or None, reparse=reparse,
+                        max_lines=max_lines, narrate_top=narrate_top)
+    console.print(f"LLM: {', '.join(ctx.llm.available()) or 'off'} ({ctx.llm.calls} API calls, rest cached)")
+    _print_run(ins, ctx)
+    if any(tr.status == "error" for tr in ctx.trace):
+        raise typer.Exit(1)
+
+
+@app.command()
+def report(datasets_: list[str] = typer.Argument(None, metavar="DATASETS", help="parsed dataset names (default: all)"),
+           no_llm: bool = typer.Option(False, "--no-llm")):
+    """Rebuild day1_insights.json + DAY1_CHECKPOINT.md from already-parsed datasets (no re-parse)."""
+    from .orchestrator import run_day1
+    from .storage import list_datasets
+
+    names = datasets_ or [d for d in list_datasets(_processed()) if d in ("openstack", "bgl")] or list_datasets(_processed())
+    if not names:
+        raise typer.BadParameter("nothing parsed yet; run `logpulse run` or `logpulse parse` first")
+    ins, ctx = run_day1(names, no_llm=no_llm or None)
+    _print_run(ins, ctx)
+
+
+@app.command()
+def serve(host: str = typer.Option("127.0.0.1"), port: int = typer.Option(8000)):
+    """Start the API + web dashboard."""
+    try:
+        from .api.app import app as api_app  # noqa: F401
+    except ImportError:
+        console.print("[yellow]API/dashboard lands in M6.[/] Use `logpulse run` and read outputs/DAY1_CHECKPOINT.md.")
+        raise typer.Exit(1)
+    import uvicorn
+
+    uvicorn.run("logpulse.api.app:app", host=host, port=port)
+
+
 if __name__ == "__main__":
     app()
