@@ -198,13 +198,9 @@ def report(datasets_: list[str] = typer.Argument(None, metavar="DATASETS", help=
 @app.command()
 def serve(host: str = typer.Option("127.0.0.1"), port: int = typer.Option(8000)):
     """Start the API + web dashboard."""
-    try:
-        from .api.app import app as api_app  # noqa: F401
-    except ImportError:
-        console.print("[yellow]API/dashboard lands in M6.[/] Use `logpulse run` and read outputs/DAY1_CHECKPOINT.md.")
-        raise typer.Exit(1)
     import uvicorn
 
+    console.print(f"LogPulse dashboard on http://{host}:{port}  (API docs: /docs)")
     uvicorn.run("logpulse.api.app:app", host=host, port=port)
 
 

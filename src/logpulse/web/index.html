@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogPulse — Predictive Incident Intelligence</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="viz-root">
+<header class="topbar">
+  <div class="brand">LogPulse <span class="muted">Day 1 · detection &amp; validation</span></div>
+  <div class="controls">
+    <label>Report <select id="runSel"><option value="">main (OpenStack + BGL)</option></select></label>
+    <label>Dataset <select id="dsSel"></select></label>
+    <span id="llmBadge" class="badge">LLM: …</span>
+  </div>
+</header>
+
+<main>
+  <section id="err" class="callout critical" hidden></section>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2>What the numbers say</h2>
+    <ul id="verdicts" class="verdicts"></ul>
+    <p id="narrative" class="narrative" hidden></p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2 id="volTitle">Log lines per window</h2>
+      <button class="link" data-table="volTable">Show table</button>
+    </div>
+    <p class="sub">Each point is one time window. Red diamonds = REAL_ANOMALY, grey circles = benign traffic spike (gated out).</p>
+    <div class="chart-wrap"><canvas id="volChart" aria-label="Log volume per window with anomaly markers" role="img"></canvas></div>
+    <div id="volTable" class="table-view" hidden></div>
+  </section>
+
+  <section class="card">
+    <h2>Error / fatal lines per window</h2>
+    <p class="sub">Same time axis. On BGL, error severity over-reports real alerts ~2.8x — why a static error threshold fails.</p>
+    <div class="chart-wrap small"><canvas id="errChart" aria-label="Error lines per window" role="img"></canvas></div>
+  </section>
+
+  <section class="card">
+    <h2>Validation on held-out data</h2>
+    <p class="sub">Thresholds learned on the training split only. "Expected by chance" = early warnings a random alarm schedule at the same rate would get.</p>
+    <div id="valTable"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Top anomalies</h2>
+      <p class="sub">Click a row to read the cited log lines straight from storage.</p>
+      <div id="anomTable" class="scroll"></div>
+    </div>
+    <div class="card">
+      <h2>Evidence</h2>
+      <div id="evidence" class="evidence"><p class="muted">Select an anomaly.</p></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Entity risk preview</h2>
+      <p class="sub">Relative ranking for Day 2, not a probability.</p>
+      <div id="riskTable" class="scroll"></div>
+    </div>
+    <div class="card">
+      <h2>Early warnings</h2>
+      <div id="warnings"></div>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div class="card">
+      <h2>Analyse your own logs</h2>
+      <form id="upForm">
+        <input type="file" id="upFile" name="file" accept=".log,.txt,.csv,.jsonl,.json,.gz" required>
+        <label class="inline"><input type="checkbox" id="upNoLlm"> no LLM</label>
+        <button type="submit">Upload &amp; analyse</button>
+      </form>
+      <p class="sub">.log / .csv / .jsonl (gz ok). Streamed to disk, parsed in chunks; results open as a separate report.</p>
+      <div id="jobs"></div>
+    </div>
+    <div class="card">
+      <h2>Agent trace</h2>
+      <div id="trace"></div>
+      <p><a href="/api/checkpoint" id="cpLink" target="_blank">DAY1_CHECKPOINT.md</a> · <a href="/docs" target="_blank">API docs</a></p>
+    </div>
+  </section>
+</main>
+<div id="tip" class="tip" hidden></div>
+</div>
+</body>
+</html>

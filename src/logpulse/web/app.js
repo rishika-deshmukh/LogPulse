@@ -1,0 +1,280 @@
+// LogPulse dashboard: vanilla JS + Chart.js. All log text is inserted with textContent (never innerHTML).
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+const fmt = (n, d = 3) => (n === null || n === undefined || Number.isNaN(n)) ? "—"
+  : (Number.isInteger(n) ? n.toLocaleString() : Number(n).toPrecision(d).replace(/\.?0+$/, ""));
+const fmtTime = (ms) => new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+
+let state = { run: "", insights: null, ds: null, charts: {} };
+
+async function getJSON(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
+function el(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const k of kids) if (k !== null && k !== undefined) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+
+function table(cols, rows, { numeric = [], onclick = null, highlight = null } = {}) {
+  const t = el("table");
+  t.append(el("thead", {}, el("tr", {}, ...cols.map((c) => el("th", { class: numeric.includes(c) ? "num" : "", text: c })))));
+  const tb = el("tbody");
+  rows.forEach((r, i) => {
+    const tr = el("tr", { class: [onclick ? "click" : "", highlight && highlight(r) ? "hl" : ""].join(" ") });
+    r.cells.forEach((c, j) => tr.append(el("td", { class: numeric.includes(cols[j]) ? "num" : "" }, c)));
+    if (onclick) tr.addEventListener("click", () => { t.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel"); onclick(r, i); });
+    tb.append(tr);
+  });
+  t.append(tb);
+  return t;
+}
+
+function showError(msg) { const e = $("err"); e.hidden = false; e.textContent = msg; }
+
+// ------------------------------------------------------------------ loading
+async function loadRun(run) {
+  state.run = run;
+  $("err").hidden = true;
+  const q = run ? `?run=${run}` : "";
+  $("cpLink").href = `/api/checkpoint${q}`;
+  try {
+    state.insights = await getJSON(`/api/insights${q}`);
+  } catch (e) {
+    showError("No report yet. Run `logpulse run openstack bgl` (or upload a file below). " + e.message);
+    return;
+  }
+  const sel = $("dsSel");
+  sel.replaceChildren(...state.insights.datasets.map((d) => el("option", { value: d.dataset, text: d.dataset })));
+  renderGlobal();
+  await loadDataset(sel.value);
+}
+
+function renderGlobal() {
+  const ins = state.insights;
+  const ul = $("verdicts");
+  ul.replaceChildren(...ins.summary.split("\n").filter(Boolean).map((s) =>
+    el("li", { class: /NO early|WORSE|too few|only \d+ labelled/.test(s) ? "warn" : "", text: s })));
+  $("narrative").hidden = !ins.narrative;
+  $("narrative").textContent = ins.narrative ? `LLM summary (grounding-checked): ${ins.narrative}` : "";
+  $("trace").replaceChildren(table(["agent", "status", "seconds", "LLM", "grounded"],
+    ins.trace.map((t) => ({ cells: [t.agent, t.status,
+      fmt((new Date(t.finished_at) - new Date(t.started_at)) / 1000, 3),
+      t.llm_provider || (t.llm_used ? "yes" : "no"), t.grounding_passed === null ? "—" : String(t.grounding_passed)] })),
+    { numeric: ["seconds"] }));
+}
+
+async function loadDataset(name) {
+  state.ds = name;
+  const ins = state.insights;
+  const prof = ins.datasets.find((d) => d.dataset === name);
+  let win = null, anoms = [];
+  try { win = await getJSON(`/api/datasets/${name}/windows`); } catch (e) { showError(e.message); }
+  try { anoms = await getJSON(`/api/datasets/${name}/anomalies?limit=2000`); } catch (e) { /* none */ }
+  renderTiles(prof, win, anoms);
+  if (win) renderCharts(win);
+  renderValidation(name);
+  renderAnomalies(name, anoms);
+  renderRisks(name);
+  renderWarnings(name);
+}
+
+// ------------------------------------------------------------------ tiles
+function renderTiles(prof, win, anoms) {
+  const scores = state.insights.detection_scores.filter((s) => s.dataset === prof.dataset);
+  const hy = scores.find((s) => s.detector === "hybrid" && s.level === "window");
+  const st = scores.find((s) => s.detector === "static_threshold");
+  const he = scores.find((s) => s.detector === "hybrid" && s.level === "entity");
+  const real = win ? win.classification.filter((c) => c === "REAL_ANOMALY").length : 0;
+  const benign = win ? win.classification.filter((c) => c === "BENIGN_TRAFFIC_SPIKE").length : 0;
+  const ent = anoms.filter((a) => a.detector === "entity_profile").length;
+  const tiles = [
+    ["Log lines", fmt(prof.total_lines), `${prof.unparsed_lines} unparsed · ${prof.log_format}`],
+    ["Templates (Drain3)", fmt(prof.template_count), `${fmt(prof.entity_count)} entities`],
+    ["Real anomalies", fmt(real + ent), `${real} windows · ${ent} entities`],
+    ["Benign spikes gated", fmt(benign), "traffic-only, not alerted"],
+  ];
+  if (hy) tiles.push(["Hybrid F1 (held-out)", fmt(hy.f1, 2), `static threshold ${fmt(st ? st.f1 : null, 2)} · P ${fmt(hy.precision, 2)} R ${fmt(hy.recall, 2)}`],
+    ["Incidents caught", `${hy.incidents_detected}/${hy.incidents_total}`, `median ${fmt(Math.abs(hy.median_lead_time_min), 2)} min ${hy.median_lead_time_min > 0 ? "before" : "after"} onset`]);
+  if (he) tiles.push(["Entity precision / recall", `${fmt(he.precision, 2)} / ${fmt(he.recall, 2)}`, `${he.tp} TP · ${he.fp} FP · ${he.fn} FN`]);
+  $("tiles").replaceChildren(...tiles.map(([l, v, d]) => el("div", { class: "tile" }, el("div", { class: "l", text: l }), el("div", { class: "v", text: v }), el("div", { class: "d", text: d }))));
+}
+
+// ------------------------------------------------------------------ charts
+function baseOptions(yTitle, w) {
+  const grid = css("--grid"), ink = css("--text-secondary");
+  return {
+    animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
+    interaction: { mode: "nearest", axis: "x", intersect: false },
+    plugins: {
+      decimation: { enabled: true, algorithm: "min-max" },
+      legend: { labels: { color: ink, usePointStyle: true, boxWidth: 8 } },
+      tooltip: { callbacks: { title: (it) => it.length ? fmtTime(it[0].parsed.x) + " UTC" : "",
+        label: (it) => `${it.dataset.label}: ${fmt(it.parsed.y)}` } },
+    },
+    scales: {
+      x: { type: "linear", min: w.t[0], max: w.t[w.t.length - 1], grid: { color: grid }, ticks: { color: ink, maxTicksLimit: 8, callback: (v) => (w.t[w.t.length - 1] - w.t[0] < 4 * 86400e3 ? fmtTime(v).slice(5) : fmtTime(v).slice(0, 10)) } },
+      y: { beginAtZero: true, grid: { color: grid }, ticks: { color: ink }, title: { display: true, text: yTitle, color: ink } },
+    },
+  };
+}
+
+function renderCharts(w) {
+  if (typeof Chart === "undefined") { showError("Chart.js could not load (offline?). Tables below still work."); return; }
+  for (const c of Object.values(state.charts)) c.destroy();
+  // windows with no logs are absent from the series: break the line there instead of drawing across the gap
+  const step = w.window_s * 1000;
+  const pts = (arr) => {
+    const out = [];
+    w.t.forEach((t, i) => {
+      if (i && t - w.t[i - 1] > step) out.push({ x: w.t[i - 1] + step, y: null });
+      out.push({ x: t, y: arr[i] });
+    });
+    return out;
+  };
+  const marks = (cls) => w.t.map((t, i) => ({ x: t, y: w.log_count[i], c: w.classification[i] })).filter((p) => p.c === cls);
+  $("volTitle").textContent = `Log lines per ${w.window_s}s window`;
+  state.charts.vol = new Chart($("volChart"), {
+    type: "line",
+    data: { datasets: [
+      { label: "log lines", data: pts(w.log_count), borderColor: css("--series-1"), borderWidth: 2, pointRadius: 0, tension: 0 },
+      { type: "scatter", label: "REAL_ANOMALY", data: marks("REAL_ANOMALY"), pointStyle: "rectRot", pointRadius: 5, pointHoverRadius: 7,
+        backgroundColor: css("--critical"), borderColor: css("--surface-1"), borderWidth: 2 },
+      { type: "scatter", label: "benign spike", data: marks("BENIGN_TRAFFIC_SPIKE"), pointRadius: 4, pointHoverRadius: 6,
+        backgroundColor: css("--neutral"), borderColor: css("--surface-1"), borderWidth: 2 },
+    ] },
+    options: baseOptions("lines / window", w),
+  });
+  const eo = baseOptions("error lines / window", w);
+  eo.plugins.legend.display = false;
+  state.charts.err = new Chart($("errChart"), {
+    type: "line",
+    data: { datasets: [{ label: "error/fatal lines", data: pts(w.error_count), borderColor: css("--series-2"), borderWidth: 2, pointRadius: 0 }] },
+    options: eo,
+  });
+  // table view (accessibility / exact values): flagged windows only, to keep it readable
+  const rows = w.t.map((t, i) => ({ i, t })).filter(({ i }) => w.classification[i])
+    .map(({ i, t }) => ({ cells: [fmtTime(t), fmt(w.log_count[i]), fmt(w.error_count[i]), w.classification[i], fmt(w.score[i], 2)] }));
+  $("volTable").replaceChildren(table(["window (UTC)", "lines", "errors", "classification", "score"], rows, { numeric: ["lines", "errors", "score"] }));
+}
+
+// ------------------------------------------------------------------ tables
+function renderValidation(name) {
+  const s = state.insights.detection_scores.filter((x) => x.dataset === name);
+  if (!s.length) { $("valTable").replaceChildren(el("p", { class: "muted", text: "No ground-truth labels for this dataset: detections are unvalidated." })); return; }
+  const win = s.filter((x) => x.level === "window"), ent = s.filter((x) => x.level === "entity");
+  const parts = [];
+  if (win.length) parts.push(table(["detector", "precision", "recall", "F1", "false alarms/day", "incidents caught", "early warnings", "expected by chance", "median lead min"],
+    win.map((x) => ({ d: x, cells: [x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), fmt(x.false_alarms_per_day, 2),
+      `${x.incidents_detected}/${x.incidents_total}`, fmt(x.incidents_warned_early), fmt(x.early_warnings_expected_by_chance), fmt(x.median_lead_time_min, 2)] })),
+    { numeric: ["precision", "recall", "F1", "false alarms/day", "early warnings", "expected by chance", "median lead min"], highlight: (r) => r.d.detector === "hybrid" }));
+  if (ent.length) parts.push(table(["entity detector", "precision", "recall", "F1", "TP", "FP", "FN", "entities"],
+    ent.map((x) => ({ d: x, cells: [x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), x.tp, x.fp, x.fn, x.windows_evaluated] })),
+    { numeric: ["precision", "recall", "F1", "TP", "FP", "FN", "entities"], highlight: (r) => r.d.detector === "hybrid" }));
+  $("valTable").replaceChildren(...parts);
+}
+
+function renderAnomalies(name, anoms) {
+  const real = anoms.filter((a) => a.classification === "REAL_ANOMALY").slice(0, 100);
+  if (!real.length) { $("anomTable").replaceChildren(el("p", { class: "muted", text: "No real anomalies." })); return; }
+  $("anomTable").replaceChildren(table(["severity", "when (UTC) / entity", "summary"],
+    real.map((a) => ({ a, cells: [el("span", { class: `sev ${a.severity}`, text: a.severity }),
+      a.entity_ids.length ? a.entity_ids[0].slice(0, 18) : a.window_start.slice(0, 16).replace("T", " "), a.summary] })),
+    { onclick: (r) => showEvidence(name, r.a) }));
+}
+
+async function showEvidence(name, a) {
+  const box = $("evidence");
+  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  const parts = [el("p", {}, el("strong", { text: a.anomaly_id }), ` · score ${fmt(a.score, 2)} · ${a.signals.map((s) => `${s.name}=${fmt(s.value)}${s.z_score !== null ? ` (z=${fmt(s.z_score, 3)})` : ""}`).join(", ")}`)];
+  if (a.narrative) parts.push(el("p", { class: "narrative", text: a.narrative }));
+  for (const e of a.evidence) {
+    try {
+      const r = await getJSON(`/api/datasets/${name}/evidence?source_file=${encodeURIComponent(e.source_file)}&line_no=${e.line_no}&context=2`);
+      const pre = el("pre");
+      for (const l of r.lines) pre.append(el("span", { class: `ln${l.cited ? " cited" : ""}` }, el("span", { class: "no", text: `${l.line_no}` }), l.raw));
+      const ok = r.lines.find((l) => l.cited)?.raw === e.raw;
+      parts.push(el("p", { class: "sub" }, el("code", { text: `${e.source_file}:${e.line_no}` }), ok ? "  ✓ matches stored line" : "  ✗ MISMATCH with stored line"), pre);
+    } catch (err) { parts.push(el("p", { class: "muted", text: err.message })); }
+  }
+  box.replaceChildren(...parts);
+}
+
+function renderRisks(name) {
+  const r = state.insights.entity_risks.filter((x) => x.dataset === name).slice(0, 25);
+  $("riskTable").replaceChildren(r.length ? table(["entity", "type", "risk", "anomaly hits", "errors", "lines"],
+    r.map((x) => ({ cells: [x.entity_id, x.entity_type, el("span", { class: `sev ${x.risk_indicator}`, text: x.risk_indicator }), fmt(x.anomaly_count), fmt(x.error_count), fmt(x.line_count)] })),
+    { numeric: ["anomaly hits", "errors", "lines"] }) : el("p", { class: "muted", text: "No entities extracted." }));
+}
+
+function renderWarnings(name) {
+  const hy = state.insights.detection_scores.find((s) => s.dataset === name && s.detector === "hybrid" && s.level === "window");
+  const w = state.insights.early_warnings.filter((x) => x.anomaly_id.startsWith(name + "-"));
+  const kids = [];
+  if (hy && hy.early_warnings_expected_by_chance !== null)
+    kids.push(el("p", {}, `${hy.incidents_warned_early} early warnings vs ${fmt(hy.early_warnings_expected_by_chance)} expected by chance. `,
+      el("strong", { text: hy.incidents_total < 20 ? "Too few incidents to judge." : hy.incidents_warned_early > hy.early_warnings_expected_by_chance ? "Above chance." : "Not above chance: Day 1 detects, it does not yet predict." })));
+  if (!w.length) kids.push(el("p", { class: "muted", text: "No early warnings for this dataset." }));
+  else kids.push(table(["warning (UTC)", "lead min", "first alert line"], w.slice(0, 30).map((x) => ({ cells: [
+    (x.warning_ts || "").slice(0, 16).replace("T", " "), fmt(x.lead_time_minutes, 3),
+    x.evidence.length ? `${x.evidence[0].source_file}:${x.evidence[0].line_no}` : "—"] })), { numeric: ["lead min"] }));
+  $("warnings").replaceChildren(...kids);
+}
+
+// ------------------------------------------------------------------ upload / jobs
+async function refreshJobs() {
+  const jobs = await getJSON("/api/jobs");
+  $("jobs").replaceChildren(...jobs.map((j) => el("div", { class: "job" },
+    `${j.targets.join(", ").replace(/^upload_[0-9a-f]+_/, "")} — ${j.status}${j.error ? ": " + j.error : ""} `,
+    j.status === "done" ? el("button", { class: "link", text: "open report", onclick: () => { addRunOption(j); $("runSel").value = j.id; loadRun(j.id); } }) : null)));
+  return jobs;
+}
+
+function addRunOption(j) {
+  if ([...$("runSel").options].some((o) => o.value === j.id)) return;
+  $("runSel").append(el("option", { value: j.id, text: `upload: ${j.targets[0].replace(/^upload_[0-9a-f]+_/, "")}` }));
+}
+
+async function pollJob(id) {
+  for (;;) {
+    const j = await getJSON(`/api/jobs/${id}`);
+    await refreshJobs();
+    if (j.status === "done") { addRunOption(j); $("runSel").value = j.id; await loadRun(j.id); return; }
+    if (j.status === "error") return;
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+}
+
+$("upForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const f = $("upFile").files[0];
+  if (!f) return;
+  const fd = new FormData();
+  fd.append("file", f);
+  try {
+    const j = await getJSON(`/api/upload?no_llm=${$("upNoLlm").checked}`, { method: "POST", body: fd });
+    pollJob(j.id);
+  } catch (e) { showError(e.message); }
+});
+
+$("runSel").addEventListener("change", (e) => loadRun(e.target.value));
+$("dsSel").addEventListener("change", (e) => loadDataset(e.target.value));
+document.querySelectorAll("button[data-table]").forEach((b) => b.addEventListener("click", () => {
+  const t = $(b.dataset.table); t.hidden = !t.hidden; b.textContent = t.hidden ? "Show table" : "Hide table";
+}));
+
+(async () => {
+  try {
+    const h = await getJSON("/api/health");
+    $("llmBadge").textContent = h.llm_providers.length ? `LLM: ${h.llm_providers.join(" → ")}` : "LLM: off (deterministic)";
+  } catch (e) { showError(e.message); }
+  (await refreshJobs().catch(() => [])).filter((j) => j.status === "done").forEach(addRunOption);
+  await loadRun("");
+})();

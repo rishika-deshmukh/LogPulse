@@ -1,0 +1,208 @@
+"""LogPulse API + dashboard. Read-mostly: serves the Day 1 outputs and runs new jobs in the background.
+
+Uploads are stored as data/uploads/upload_<job>_<name> and reported into outputs/runs/<job>/, so a user
+upload never overwrites the main OpenStack/BGL report.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from ..anomaly import _epoch
+from ..config import Settings, get_settings
+from ..storage import list_datasets, load_profile, query
+
+WEB_DIR = Path(__file__).resolve().parents[1] / "web"
+ALLOWED_SUFFIXES = {".log", ".txt", ".csv", ".jsonl", ".json", ".gz"}
+_RUN_ID = re.compile(r"^[0-9a-f]{12}$")
+_NAME = re.compile(r"^[a-z0-9_]+$")
+
+
+class RunRequest(BaseModel):
+    datasets: list[str] = ["openstack", "bgl"]
+    no_llm: bool = False
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    s = settings or get_settings()
+    app = FastAPI(title="LogPulse", version="1.0-day1")
+    pool = ThreadPoolExecutor(max_workers=1)  # one pipeline at a time: bounded RAM on a laptop
+    jobs: dict[str, dict] = {}
+    lock = threading.Lock()
+
+    # ------------------------------------------------------------------ helpers
+    def out_dir(run: str | None) -> Path:
+        if run is None:
+            return Path(s.logpulse_output_dir)
+        if not _RUN_ID.match(run):
+            raise HTTPException(400, "bad run id")
+        return Path(s.logpulse_output_dir) / "runs" / run
+
+    def ds_dir(name: str) -> Path:
+        if not _NAME.match(name):
+            raise HTTPException(400, "bad dataset name")
+        d = Path(s.processed_dir) / name
+        if not (d / "profile.json").exists():
+            raise HTTPException(404, f"dataset {name} not parsed")
+        return d
+
+    def submit(kind: str, targets: list[str], no_llm: bool, job_id: str | None = None) -> dict:
+        from ..orchestrator import run_day1
+
+        jid = job_id or uuid.uuid4().hex[:12]
+        job = {"id": jid, "kind": kind, "targets": [Path(t).name for t in targets], "status": "queued",
+               "created_at": datetime.now(timezone.utc).isoformat(), "run": jid, "error": None, "datasets": []}
+        with lock:
+            jobs[jid] = job
+
+        def work():
+            job["status"] = "running"
+            try:
+                rs = s.model_copy(update={"logpulse_output_dir": Path(s.logpulse_output_dir) / "runs" / jid})
+                _, ctx = run_day1(targets, no_llm=no_llm or None, settings=rs)
+                errs = [t.notes[0] for t in ctx.trace if t.status == "error" and t.notes]
+                job["datasets"] = list(ctx.datasets)
+                job["status"] = "error" if errs else "done"
+                job["error"] = errs[0] if errs else None
+            except Exception as e:  # pragma: no cover - run_day1 already traps agent errors
+                job["status"], job["error"] = "error", f"{type(e).__name__}: {e}"
+            job["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+        pool.submit(work)
+        return job
+
+    # ------------------------------------------------------------------ routes
+    @app.get("/api/health")
+    def health():
+        from ..llm import LLMClient
+
+        c = LLMClient(s)
+        return {"status": "ok", "llm_providers": c.available(), "datasets": list_datasets(s.processed_dir)}
+
+    @app.get("/api/datasets")
+    def datasets():
+        return [json.loads(load_profile(Path(s.processed_dir) / d).model_dump_json())
+                for d in list_datasets(s.processed_dir)]
+
+    @app.get("/api/insights")
+    def insights(run: str | None = None):
+        p = out_dir(run) / "day1_insights.json"
+        if not p.exists():
+            raise HTTPException(404, "no report yet: run `logpulse run` or POST /api/run")
+        return FileResponse(p, media_type="application/json")
+
+    @app.get("/api/checkpoint", response_class=PlainTextResponse)
+    def checkpoint(run: str | None = None):
+        p = out_dir(run) / "DAY1_CHECKPOINT.md"
+        if not p.exists():
+            raise HTTPException(404, "no checkpoint yet")
+        return p.read_text(encoding="utf-8")
+
+    @app.get("/api/datasets/{name}/windows")
+    def windows(name: str):
+        d = ds_dir(name)
+        files = sorted(d.glob("detections_*s.parquet"))
+        if not files:
+            raise HTTPException(404, f"no detections for {name}: run detection first")
+        cols = ["window_start", "log_count", "error_count", "warn_count", "hybrid_score", "classification",
+                "label_anomalous_count", "severity"]
+        df = pd.read_parquet(files[0], columns=cols)
+        return {
+            "dataset": name, "window_s": int(files[0].stem.split("_")[1].rstrip("s")),
+            "t": (_epoch(df["window_start"]) * 1000).round().astype("int64").tolist(),  # epoch ms (UTC)
+            "log_count": df["log_count"].astype(int).tolist(),
+            "error_count": df["error_count"].astype(int).tolist(),
+            "warn_count": df["warn_count"].astype(int).tolist(),
+            "score": df["hybrid_score"].round(4).fillna(0).tolist(),
+            "classification": df["classification"].fillna("").tolist(),
+            "severity": df["severity"].fillna("").tolist(),
+            "labelled": df["label_anomalous_count"].fillna(0).astype(int).tolist(),
+        }
+
+    @app.get("/api/datasets/{name}/anomalies")
+    def anomalies(name: str, classification: str | None = None, limit: int = Query(200, le=2000)):
+        p = ds_dir(name) / "anomalies.json"
+        if not p.exists():
+            raise HTTPException(404, "no anomalies yet")
+        items = json.loads(p.read_text())
+        if classification:
+            items = [a for a in items if a["classification"] == classification]
+        items.sort(key=lambda a: -a["score"])
+        return items[:limit]
+
+    @app.get("/api/datasets/{name}/evidence")
+    def evidence(name: str, source_file: str, line_no: int = Query(..., ge=1), context: int = Query(3, ge=0, le=20)):
+        """The cited line plus neighbours, read back from Parquet, so any citation can be checked."""
+        rows = query(ds_dir(name),
+                     "SELECT line_no, ts, level, service, template_id, template, raw FROM records "
+                     "WHERE source_file = ? AND line_no BETWEEN ? AND ? ORDER BY line_no",
+                     [source_file, line_no - context, line_no + context])
+        if not any(r["line_no"] == line_no for r in rows):
+            raise HTTPException(404, "line not found")
+        for r in rows:
+            r["ts"] = r["ts"].isoformat() if r["ts"] is not None else None
+            r["cited"] = r["line_no"] == line_no
+        return {"dataset": name, "source_file": source_file, "lines": rows}
+
+    @app.post("/api/run")
+    def run(req: RunRequest):
+        for d in req.datasets:
+            if not _NAME.match(d):
+                raise HTTPException(400, f"bad dataset name {d}")
+        return submit("run", req.datasets, req.no_llm)
+
+    @app.post("/api/upload")
+    async def upload(file: UploadFile = File(...), no_llm: bool = False):
+        name = Path(file.filename or "upload.log").name
+        suffixes = {x.lower() for x in Path(name).suffixes}
+        if not suffixes & ALLOWED_SUFFIXES:
+            raise HTTPException(400, f"unsupported file type; allowed: {sorted(ALLOWED_SUFFIXES)}")
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:80]
+        jid = uuid.uuid4().hex[:12]
+        dest_dir = Path(s.logpulse_data_dir) / "uploads"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"upload_{jid}_{safe}"
+        limit = s.logpulse_max_upload_mb * 1024 * 1024
+        size = 0
+        with dest.open("wb") as f:  # stream to disk in 1 MB chunks; never hold the file in RAM
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    f.close()
+                    dest.unlink(missing_ok=True)
+                    raise HTTPException(413, f"file larger than {s.logpulse_max_upload_mb} MB")
+                f.write(chunk)
+        job = submit("upload", [str(dest)], no_llm, job_id=jid)
+        job["bytes"] = size
+        return job
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        return sorted(jobs.values(), key=lambda j: j["created_at"], reverse=True)
+
+    @app.get("/api/jobs/{jid}")
+    def get_job(jid: str):
+        if jid not in jobs:
+            raise HTTPException(404, "unknown job")
+        return jobs[jid]
+
+    @app.get("/")
+    def index():
+        return FileResponse(WEB_DIR / "index.html")
+
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+    return app
+
+
+app = create_app()

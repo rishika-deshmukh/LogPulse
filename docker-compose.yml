@@ -1,0 +1,19 @@
+# docker compose up --build        -> dashboard on http://localhost:8000
+# docker compose run --rm logpulse logpulse download openstack bgl
+# docker compose run --rm logpulse logpulse run openstack bgl
+services:
+  logpulse:
+    build: .
+    image: logpulse:day1
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false        # no .env -> fully offline, deterministic text
+    volumes:
+      - ./data/raw:/app/data/raw
+      - ./data/processed:/app/data/processed
+      - ./data/uploads:/app/data/uploads
+      - ./outputs:/app/outputs
+      - ./.cache:/app/.cache
+    mem_limit: 3g

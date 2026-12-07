@@ -98,3 +98,14 @@ def test_grounding_checks_node_ids_but_allows_units():
     facts = {"node": "R20-M0-N4-I:J18-U01", "window_s": 300}
     assert check_grounding("Node R20-M0-N4-I:J18-U01 in a 300 s window.", facts).passed
     assert not check_grounding("Node R21-M1-N4-I:J18-U01 failed.", facts).passed
+
+
+def test_typographic_unicode_is_normalized_before_grounding(tmp_path):
+    c = FakeClient(tmp_path, {"groq": ["BGL has 4 747 963 lines from 2005‑08‑05."], "gemini": []})
+    r = narrate(c, "explain", FACTS)
+    assert r.grounded and r.text == "BGL has 4,747,963 lines from 2005-08-05."
+
+
+def test_dates_in_words_match_fact_dates():
+    assert check_grounding("It began on 5 August 2005 at 00:30.", FACTS).passed
+    assert not check_grounding("It began on 9 August 2005.", FACTS).passed

@@ -3,7 +3,7 @@ ifeq ($(OS),)
 PY = .venv/bin/python
 endif
 
-.PHONY: install test download samples run serve clean
+.PHONY: install test download samples run demo serve clean
 
 install:
 	$(PY) -m pip install -e ".[llm,dev]"
@@ -18,10 +18,13 @@ samples:
 	$(PY) scripts/make_samples.py
 
 run:
-	$(PY) -m logpulse.cli run data/samples --no-llm
+	$(PY) -m logpulse.cli run openstack bgl
 
 serve:
 	$(PY) -m logpulse.cli serve
 
 clean:
 	rm -rf data/processed outputs/* .cache
+
+demo:
+	$(PY) -m logpulse.cli run data/samples/openssh_2k.log data/samples/bgl_sample.log --no-llm

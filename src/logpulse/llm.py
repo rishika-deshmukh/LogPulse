@@ -95,6 +95,8 @@ def _flatten(obj: Any) -> tuple[list[float], list[str]]:
             nums.append(float(x))
         elif isinstance(x, str):
             strs.append(x)
+            for d in _DATE.finditer(x):  # allow "16 May 2017, 03:19" for a fact date 2017-05-16 03:19
+                nums.extend(float(p) for p in re.findall(r"\d+", d.group(0)))
             for m in _NUM.finditer(_DATE.sub(" ", x)):
                 v = _to_float(m.group(0))
                 if v is not None:
@@ -137,6 +139,16 @@ def _supported(value: float, decimals: int, is_pct: bool, facts: list[float]) ->
                 if decimals == 0 and abs(round(scaled) - v) < 1e-9:
                     return True
     return False
+
+
+_DASHES = dict.fromkeys(map(ord, "‐‑‒–−"), "-")
+_SPACES = re.compile(r"(?<=\d)[   ](?=\d{3}(?!\d))")
+
+
+def normalize_text(text: str) -> str:
+    """Undo typographic Unicode some models emit (non-breaking hyphens in dates, thin spaces in 207 820)."""
+    text = _SPACES.sub(",", text.translate(_DASHES))
+    return re.sub(r"[   ]", " ", text)
 
 
 def check_grounding(text: str, facts: Any) -> GroundingReport:
@@ -227,9 +239,12 @@ class LLMClient:
             from groq import Groq
 
             client = Groq(api_key=self.s.groq_api_key, timeout=self.s.llm_timeout_s, max_retries=0)
+            extra = {"reasoning_effort": "low"} if "gpt-oss" in self.s.groq_model else {}
             r = client.chat.completions.create(
-                model=self.s.groq_model, temperature=0.1, max_tokens=700,
+                model=self.s.groq_model, temperature=0.1, max_tokens=1500, **extra,
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
+            if r.choices[0].finish_reason == "length":
+                raise RuntimeError("truncated answer (max tokens)")
             return r.choices[0].message.content or ""
         if provider == "gemini":
             from google import genai
@@ -240,7 +255,11 @@ class LLMClient:
             r = client.models.generate_content(
                 model=self.s.gemini_model, contents=prompt,
                 config=types.GenerateContentConfig(system_instruction=system, temperature=0.1,
-                                                   max_output_tokens=700))
+                                                   max_output_tokens=4096,
+                                                   thinking_config=types.ThinkingConfig(thinking_budget=512)))
+            fr = r.candidates[0].finish_reason if r.candidates else None
+            if fr is not None and "MAX_TOKENS" in str(fr):  # thinking models can spend the budget before answering
+                raise RuntimeError("truncated answer (max tokens)")
             return r.text or ""
         raise ValueError(f"unknown provider {provider}")
 
@@ -286,6 +305,7 @@ def narrate(client: LLMClient | None, task: str, facts: dict, max_words: int = 1
     res = client.complete(SYSTEM_PROMPT, prompt)
     if res.text is None:
         return res
+    res.text = normalize_text(res.text)
     rep = check_grounding(res.text, masked)
     if rep.passed:
         res.grounded = True
@@ -294,6 +314,7 @@ def narrate(client: LLMClient | None, task: str, facts: dict, max_words: int = 1
                             f"fact pack: {rep.unsupported}. Rewrite it using only fact-pack values.")
     retry.attempts = res.attempts + retry.attempts
     if retry.text is not None:
+        retry.text = normalize_text(retry.text)
         rep2 = check_grounding(retry.text, masked)
         if rep2.passed:
             retry.grounded = True
