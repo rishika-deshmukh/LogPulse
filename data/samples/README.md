@@ -26,3 +26,9 @@ Exact source line ranges and all counts are in `manifest.json` (computed by the 
 | BGL | 4,747,963 | 10 (corrupted source lines, kept raw) | 1,133 | 348,460 lines | 111 s | ~43k lines/s | 648 MB | 276 MB |
 
 RAM is set by chunk size, not file size (BGL is 23x bigger than OpenStack and needs under 2x the RAM).
+
+## Exploration findings (M3, full datasets; `logpulse explore <ds>`)
+- **OpenStack** (60 s windows, 1,772 non-empty): steady ~132 lines/min (p95 151). Error rate is 0 in the median window; p95 API latency 370 ms (p95 of windows 423 ms, max 2,240 ms). 16 slow API requests (>1 s). 340 slow operations (robust z > 3.5 per operation). The labelled bad VMs build in 37.5 s median vs 20.5 s for normal VMs.
+- **OpenStack drift:** template-mix JS divergence vs the normal runs is ~0.02 normally, but jumps to ~0.6 for ~35-line windows on 2017-05-17 when VM traffic stops and only periodic tasks remain. That is a **benign idle period**, not a failure. The M4 spike-vs-anomaly gate must not flag it.
+- **BGL** (5 min windows, 14,494 non-empty): extremely bursty. The median window has 6 lines, p95 1,072, max 42,270. 988,481 ERROR/FATAL lines, but only 348,460 labelled alerts: **severity alone over-reports by ~2.8x** (e.g. `generating core` / `instruction cache parity error corrected` are FATAL/INFO noise).
+- **BGL drift:** the template mix changes constantly (rolling-baseline JS median 0.61), so on BGL drift is a weak signal by itself and must be combined with volume and error features.

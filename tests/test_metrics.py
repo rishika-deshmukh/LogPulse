@@ -128,7 +128,9 @@ def test_slow_operations_include_all_anomalous_spawns(os_ds):
 
 def test_js_divergence_bounds(os_win, bgl_win):
     for w in (os_win, bgl_win):
-        assert w["js_divergence"].between(0, 1).all()
+        js = w["js_divergence"].dropna()
+        assert len(js) and js.between(0, 1).all()
+        assert w.loc[w["log_count"] < M.JS_MIN_LINES, "js_divergence"].isna().all()
     assert os_win["js_divergence"].max() < 0.2  # stable OpenStack template mix
 
 

@@ -19,7 +19,7 @@ from .storage import connect, load_profile
 # Applied to the *message* (SQL regexp, case-insensitive). Kept narrow on purpose:
 # e.g. OpenStack "VM Started (Lifecycle Event)" is normal lifecycle, not a restart.
 EVENT_PATTERNS: dict[KeyEventType, str] = {
-    KeyEventType.TIMEOUT: r"timed? ?out|time-out|deadline exceeded",
+    KeyEventType.TIMEOUT: r"(^|[^-\w])(timed? ?out|time-out)|deadline exceeded",  # RE2: no lookbehind; skips --timeout flags
     KeyEventType.RESTART: r"\brestart(ed|ing)?\b|\breboot(ed|ing)?\b|has been (re)?started|shutting down|\bshutdown\b",
     KeyEventType.SECURITY: r"authentication failure|failed password|invalid user|break-in|permission denied|unauthori[sz]ed",
     KeyEventType.FAILURE: r"\bfail(ed|ure|ures)?\b|\bfatal\b|\bpanic\b|\bcrash(ed)?\b|\babort(ed)?\b|\bexception\b|unable to|cannot|could not|not found",
@@ -27,6 +27,7 @@ EVENT_PATTERNS: dict[KeyEventType, str] = {
 SLOW_LATENCY_FLOOR_MS = 1000.0
 SLOW_LATENCY_MEDIAN_MULT = 4.0
 SLOW_DURATION_ROBUST_Z = 3.5
+JS_MIN_LINES = 20
 
 DEFAULT_WINDOW_S: dict[LogFormat, int] = {
     LogFormat.OPENSTACK: 60,
@@ -134,17 +135,27 @@ def window_metrics(ds_dir: str | Path, window_s: int | None = None, by_service: 
     df["window_end"] = df["window_start"] + pd.to_timedelta(window_s, unit="s")
     df["window_s"] = window_s
     if not by_service:
-        df["js_divergence"] = template_drift(ds_dir, window_s, df["w"].tolist())
+        js = template_drift(ds_dir, window_s, df["w"].tolist())
+        # template-mix drift is meaningless on near-empty windows
+        df["js_divergence"] = [v if n >= JS_MIN_LINES else np.nan for v, n in zip(js, df["log_count"])]
     return df.drop(columns=["w"])
 
 
-def template_drift(ds_dir: str | Path, window_s: int, windows: list[float],
-                   baseline_frac: float = 0.2) -> list[float]:
-    """Jensen-Shannon divergence (base 2, 0..1) of each window's template mix vs the baseline mix.
+def _js(v: np.ndarray, base: np.ndarray) -> float:
+    m = 0.5 * (v + base)
+    js = 0.5 * np.sum(v * np.log2(v / m)) + 0.5 * np.sum(base * np.log2(base / m))
+    return float(max(0.0, min(1.0, js)))
 
-    Baseline = all records from files explicitly named as normal runs when the dataset has both
-    normal and abnormal files (Loghub OpenStack convention); otherwise the first `baseline_frac`
-    of non-empty windows (earliest data). Add-one smoothed.
+
+def template_drift(ds_dir: str | Path, window_s: int, windows: list[float],
+                   rolling_windows: int = 24) -> list[float]:
+    """Jensen-Shannon divergence (base 2, 0..1) of each window's template mix vs a baseline mix.
+
+    Baseline:
+    * dataset with explicit normal + abnormal files (Loghub OpenStack): all records of the normal files;
+    * otherwise: a rolling, past-only baseline = the previous `rolling_windows` non-empty windows
+      (no look-ahead, so the value is usable for early warning). First window gets NaN.
+    Add-one smoothed.
     """
     con = connect(ds_dir)
     try:
@@ -170,25 +181,38 @@ def template_drift(ds_dir: str | Path, window_s: int, windows: list[float],
         per_w[w][t] = n
         tids.add(t)
     idx = {t: i for i, t in enumerate(sorted(tids))}
-    k = max(1, int(len(windows) * baseline_frac))
-    base = np.ones(len(idx))  # add-one smoothing
-    if base_rows is not None:
-        for t, n in base_rows:
-            base[idx[t]] += n
-    else:
-        for w in windows[:k]:
-            for t, n in per_w[w].items():
-                base[idx[t]] += n
-    base /= base.sum()
-    out = []
-    for w in windows:
-        v = np.full(len(idx), 1e-9)
+
+    def vec(w: float, eps: float) -> np.ndarray:
+        v = np.full(len(idx), eps)
         for t, n in per_w[w].items():
             v[idx[t]] += n
-        v /= v.sum()
-        m = 0.5 * (v + base)
-        js = 0.5 * np.sum(v * np.log2(v / m)) + 0.5 * np.sum(base * np.log2(base / m))
-        out.append(float(max(0.0, min(1.0, js))))
+        return v
+
+    out: list[float] = []
+    if base_rows is not None:
+        base = np.ones(len(idx))
+        for t, n in base_rows:
+            base[idx[t]] += n
+        base /= base.sum()
+        for w in windows:
+            v = vec(w, 1e-9)
+            out.append(_js(v / v.sum(), base))
+        return out
+
+    running = np.zeros(len(idx))
+    history: list[np.ndarray] = []
+    for w in windows:
+        raw = vec(w, 0.0)
+        if not history:
+            out.append(float("nan"))
+        else:
+            base = running + 1.0
+            v = raw + 1e-9
+            out.append(_js(v / v.sum(), base / base.sum()))
+        history.append(raw)
+        running += raw
+        if len(history) > rolling_windows:
+            running -= history.pop(0)
     return out
 
 
