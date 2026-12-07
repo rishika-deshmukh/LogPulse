@@ -70,3 +70,4 @@ tr.click:hover td, tr.sel td { background: var(--cited); }
 .tip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface-1); border: 1px solid var(--border);
   border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
 code { font: 12px ui-monospace, Consolas, monospace; }
+.evidence h3 { font-size: 13px; margin: 14px 0 6px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .03em; }

@@ -26,7 +26,7 @@ def day1(tmp_path_factory):
 
 def test_pipeline_runs_all_agents_ok(day1):
     ins, ctx, _ = day1
-    assert [t.agent for t in ctx.trace] == ["log_parser", "anomaly_detector", "reporter"]
+    assert [t.agent for t in ctx.trace] == ["log_parser", "anomaly_detector", "correlator", "reporter"]
     assert all(t.status == "ok" for t in ctx.trace)
     assert not any(t.llm_used for t in ctx.trace)
 
@@ -38,7 +38,7 @@ def test_outputs_written_and_valid(day1):
     assert {p.dataset for p in again.datasets} == {"bgl_sample", "openssh_2k", "spark_2k"}
     md = (out / "DAY1_CHECKPOINT.md").read_text(encoding="utf-8")
     for section in ("## Datasets", "## Anomalies", "## Validation", "## Early warnings", "## Entity risk",
-                    "## Agent trace", "## Day 1 checklist", "## Known limitations"):
+                    "## Root-cause analysis", "## Agent trace", "## Day 1 checklist", "## Known limitations"):
         assert section in md
 
 
@@ -84,3 +84,15 @@ def test_summary_is_plain_english(day1):
     ins, _, _ = day1
     assert "templates" not in ins.summary and "hybrid" not in ins.summary
     assert "openssh_2k.log (SSH server login log)" in ins.summary or "openssh_2k (SSH server login log)" in ins.summary
+
+
+def test_incidents_cite_real_lines(day1):
+    ins, ctx, _ = day1
+    assert ins.rca_scores and set(ins.correlation_graph) == set(ins.rca_scores)
+    for inc in ins.incidents:
+        assert inc.hypotheses and [h.rank for h in inc.hypotheses] == list(range(1, len(inc.hypotheses) + 1))
+        for h in inc.hypotheses:
+            e = h.supporting[0]
+            src = Path(e.source_file) if Path(e.source_file).is_absolute() else S / e.source_file
+            lines = src.read_text(encoding="utf-8", errors="replace").splitlines()
+            assert lines[e.line_no - 1].rstrip("\r") == e.raw

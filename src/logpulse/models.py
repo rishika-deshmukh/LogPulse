@@ -233,6 +233,8 @@ class CorrelationEdge(_Model):
     lag_seconds: float | None = None
     shared_entities: int = 0
     weight: float = 0.0
+    incidents: int = 0          # global graph: incidents where this ordering was seen
+    consistency: float | None = None  # global graph: share of co-occurrences with this direction
 
 
 class RootCauseHypothesis(_Model):
@@ -240,6 +242,37 @@ class RootCauseHypothesis(_Model):
     evidence_score: float
     supporting: list[Evidence] = Field(default_factory=list)
     reasons_against: list[str] = Field(default_factory=list)
+    rank: int = 0
+    first_trouble_ts: datetime | None = None
+    trouble_lines: int = 0
+    downstream: list[str] = Field(default_factory=list)
+    score_parts: dict[str, float] = Field(default_factory=dict)  # precedence / reach / evidence / novelty
+
+
+class TimelineEvent(_Model):
+    ts: datetime
+    component: str
+    what: str
+    evidence: Evidence
+
+
+class IncidentCorrelation(_Model):
+    """One incident (run of flagged windows): who was involved, in what order, and the ranked root causes."""
+
+    incident_id: str
+    dataset: str
+    start: datetime
+    end: datetime
+    windows: int
+    peak_score: float
+    node_kind: Literal["service", "component", "entity"]
+    involved: list[str] = Field(default_factory=list)
+    edges: list[CorrelationEdge] = Field(default_factory=list)
+    hypotheses: list[RootCauseHypothesis] = Field(default_factory=list)
+    timeline: list[TimelineEvent] = Field(default_factory=list)
+    skeptic: str = ""  # deterministic: why the runner-up lost / why the call is weak
+    confidence: Literal["strong", "moderate", "weak"] = "weak"
+    label_confirmed: bool | None = None  # top cause's first line carries a ground-truth alert label
 
 
 class Recommendation(_Model):
@@ -287,6 +320,9 @@ class Day1Insights(_Model):
     early_warnings: list[EarlyWarning] = Field(default_factory=list)
     detection_scores: list[DetectionScore] = Field(default_factory=list)
     entity_risks: list[EntityRisk] = Field(default_factory=list)
+    incidents: list[IncidentCorrelation] = Field(default_factory=list)          # M7
+    correlation_graph: dict[str, list[CorrelationEdge]] = Field(default_factory=dict)  # dataset -> global edges
+    rca_scores: dict[str, dict[str, Any]] = Field(default_factory=dict)        # dataset -> proxy checks
     trace: list[AgentTrace] = Field(default_factory=list)
     summary: str = ""
     narrative: str | None = None

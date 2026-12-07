@@ -106,6 +106,7 @@ async function loadDataset(name) {
   renderAnomalies(name, anoms);
   renderRisks(name);
   renderWarnings(name);
+  renderIncidents(name);
 }
 
 // ------------------------------------------------------------------ tiles
@@ -248,6 +249,50 @@ function renderWarnings(name) {
     (x.warning_ts || "").slice(0, 16).replace("T", " "), fmt(x.lead_time_minutes, 3),
     x.evidence.length ? `${x.evidence[0].source_file}:${x.evidence[0].line_no}` : "—"] })), { numeric: ["lead min"] }));
   $("warnings").replaceChildren(...kids);
+}
+
+// ------------------------------------------------------------------ incidents / root cause (M7)
+const CONF_CLASS = { strong: "LOW", moderate: "MEDIUM", weak: "HIGH" };
+const PART_NAMES = { precedence: "started first", reach: "others followed", evidence: "trouble volume", novelty: "new error message" };
+const EDGE_NAMES = { temporal: "followed in time", observed: "followed + shared items", confirmed: "followed + labelled alerts", inferred: "recurring pattern" };
+const ts16 = (s) => (s || "").slice(0, 16).replace("T", " ");
+
+function renderIncidents(name) {
+  const incs = (state.insights.incidents || []).filter((i) => i.dataset === name);
+  const px = (state.insights.rca_scores || {})[name] || {};
+  const note = [];
+  if (px.incidents !== undefined) note.push(`${fmt(px.incidents)} incidents in total, ${fmt(px.multi_node_incidents)} where more than one part was in trouble.`);
+  if (px.top_cause_labelled_rate !== undefined)
+    note.push(`Sanity check (no true root-cause labels exist): the chosen origin contains labelled alert lines in ${(px.top_cause_labelled_rate * 100).toFixed(1)}% of those, vs ${(px.noisiest_node_labelled_rate * 100).toFixed(1)}% for just picking the noisiest part and ${(px.random_node_labelled_rate * 100).toFixed(1)}% for a random one.`);
+  const rec = ((state.insights.correlation_graph || {})[name] || []).filter((e) => e.kind === "inferred").slice(0, 4);
+  if (rec.length) note.push("Recurring order: " + rec.map((e) => `${e.source} → ${e.target} (${e.incidents}×)`).join(", ") + ".");
+  $("rcaNote").textContent = note.join(" ");
+  if (!incs.length) { $("incTable").replaceChildren(el("p", { class: "muted", text: "No incidents." })); return; }
+  $("incTable").replaceChildren(table(["start (UTC)", "periods", "parts involved", "likely origin", "confidence"],
+    incs.map((i) => ({ i, cells: [ts16(i.start), fmt(i.windows), fmt(i.involved.length), i.hypotheses[0]?.component || "—",
+      el("span", { class: `sev ${CONF_CLASS[i.confidence]}`, text: i.confidence })] })),
+    { numeric: ["periods", "parts involved"], onclick: (r) => showIncident(r.i) }));
+}
+
+function showIncident(inc) {
+  const parts = [el("p", {}, el("strong", { text: `${ts16(inc.start)} → ${ts16(inc.end)} UTC` }), ` · ${inc.involved.length} part(s) involved · confidence ${inc.confidence}`)];
+  parts.push(el("p", { class: "narrative", text: inc.skeptic }));
+  parts.push(el("h3", { text: "Competing explanations" }));
+  parts.push(table(["#", "part", "score", "breakdown", "trouble lines", "doubts"],
+    inc.hypotheses.map((h) => ({ cells: [String(h.rank), h.component, fmt(h.evidence_score, 2),
+      Object.entries(h.score_parts).filter(([, v]) => v > 0).map(([k, v]) => `${PART_NAMES[k] || k} ${fmt(v, 2)}`).join(", ") || "—",
+      fmt(h.trouble_lines), h.reasons_against.join("; ") || "none"] })), { numeric: ["score", "trouble lines"] }));
+  if (inc.edges.length) {
+    parts.push(el("h3", { text: "Who followed whom" }));
+    const ul = el("ul", { class: "verdicts" });
+    inc.edges.slice(0, 12).forEach((e) => ul.append(el("li", { text: `${e.source} → ${e.target}: ${fmt(e.lag_seconds, 3)} s later (${EDGE_NAMES[e.kind] || e.kind}${e.shared_entities ? `, ${e.shared_entities} shared` : ""})` })));
+    parts.push(ul);
+  }
+  parts.push(el("h3", { text: "Timeline (first trouble line of each part)" }));
+  const pre = el("pre");
+  for (const t of inc.timeline) pre.append(el("span", { class: "ln" }, el("span", { class: "no", text: `${ts16(t.ts).slice(5)} ${t.component}` }), `${t.evidence.source_file.split(/[\/]/).pop()}:${t.evidence.line_no}  ${t.evidence.raw}`));
+  parts.push(pre);
+  $("incDetail").replaceChildren(...parts);
 }
 
 // ------------------------------------------------------------------ upload / jobs

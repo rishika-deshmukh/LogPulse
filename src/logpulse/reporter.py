@@ -126,6 +126,9 @@ def _etype(res) -> str | None:
     return None
 
 
+MAX_INCIDENTS_PER_DATASET = 30
+
+
 def build_insights(ctx: RunContext) -> Day1Insights:
     profiles = ctx.state.get("profiles", {})
     explores = ctx.state.get("explore", {})
@@ -155,6 +158,9 @@ def build_insights(ctx: RunContext) -> Day1Insights:
             f"{human_time(p.time_start, y)} to {human_time(p.time_end, y)}. {flagged}; {n_benign} periods where only "
             "the traffic volume changed were not alerted.")
     summary_lines += verdicts(scores, names, {k: _etype(r) or "items" for k, r in dets.items()})
+    corr = ctx.state.get("correlations", {})
+    incidents = [i for v in corr.values()
+                 for i in sorted(v["incidents"], key=lambda i: (len(i.hypotheses) < 2, -i.peak_score))[:MAX_INCIDENTS_PER_DATASET]]
     return Day1Insights(
         generated_at=datetime.now(timezone.utc),
         datasets=list(profiles.values()),
@@ -164,6 +170,9 @@ def build_insights(ctx: RunContext) -> Day1Insights:
         early_warnings=warnings,
         detection_scores=scores,
         entity_risks=[r for v in risks.values() for r in v],
+        incidents=incidents,
+        correlation_graph={k: v["graph"] for k, v in corr.items()},
+        rca_scores={k: v["proxy"] for k, v in corr.items()},
         trace=ctx.trace,
         summary="\n".join(summary_lines),
     )
@@ -291,6 +300,34 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     else:
         a("No entities extracted.")
     a("")
+    a("## Root-cause analysis (correlation agent)")
+    a("")
+    a("Incident = a run of flagged periods. For each one, every part of the system whose trouble lines rose above its "
+      "own normal level is placed on a timeline; arrows go from earlier to later onsets. Ranking score = 0.4 who "
+      "started first + 0.3 how many others followed + 0.2 trouble volume + 0.1 new error message. All computed in "
+      "Python; the skeptic line says why the runner-up lost or why the call is weak.")
+    for ds, px in ins.rca_scores.items():
+        a("")
+        a(f"**{ds}**: {px.get('incidents', 0)} incidents, {px.get('multi_node_incidents', 0)} with competing causes, "
+          f"confidence {px.get('confidence', {})}.")
+        if "top_cause_labelled_rate" in px:
+            a(f"- Proxy check (no root-cause ground truth exists): the top-ranked cause's trouble includes labelled "
+              f"alert lines in {px['top_cause_labelled_rate']:.1%} of multi-cause incidents, vs "
+              f"{px['noisiest_node_labelled_rate']:.1%} for simply picking the noisiest part and "
+              f"{px['random_node_labelled_rate']:.1%} for a random involved part.")
+        g = [e for e in ins.correlation_graph.get(ds, []) if e.kind == "inferred"][:6]
+        if g:
+            a("- Recurring links (same order in >= 3 incidents, >= 70% consistent): " + "; ".join(
+                f"{e.source} → {e.target} ({e.incidents}x, {e.consistency:.0%}, median lag {e.lag_seconds:.0f} s)"
+                for e in g))
+        for inc in [i for i in ins.incidents if i.dataset == ds][:3]:
+            h = inc.hypotheses[0]
+            e = h.supporting[0] if h.supporting else None
+            a(f"- `{inc.incident_id}` {inc.start:%Y-%m-%d %H:%M} ({inc.windows} periods, {inc.confidence}): "
+              f"likely origin **{h.component}** ({h.evidence_score:.2f}). {_md_escape(inc.skeptic, 400)}")
+            if e:
+                a(f"  - `{e.source_file}:{e.line_no}` `{_md_escape(e.raw, 140)}`")
+    a("")
     a("## Agent trace")
     a("| Agent | Status | Seconds | LLM | Grounding | Notes |")
     a("|---|---|---|---|---|---|")
@@ -320,7 +357,9 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     a("- Day 1 detects incidents; it does not yet predict them (see chance comparison). Prediction is Day 2 (M8).")
     a("- OpenStack has only 4 labelled anomalous VMs; entity precision/recall is indicative only.")
     a("- BGL ERROR/FATAL severity over-reports real alerts ~2.8x, so raw error counts are a weak signal there.")
-    a("- Root cause, correlation graph and recommendations are Day 2 (M7–M9).")
+    a("- Root-cause ranking cannot be scored: Loghub has no root-cause ground truth. The proxy above is only a sanity check.")
+    a("- Correlation is by timing and shared entities; earlier is not proof of cause.")
+    a("- Prediction and recommendations are M8–M9.")
     a("")
     return "\n".join(L)
 

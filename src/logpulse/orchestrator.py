@@ -1,8 +1,9 @@
-"""Day 1 orchestrator: Log Parser -> Anomaly Detector -> Reporter (sequential; LangGraph on Day 2)."""
+"""Day 1 orchestrator: Log Parser -> Anomaly Detector -> Correlator -> Reporter (sequential; LangGraph on Day 2)."""
 from __future__ import annotations
 
 from .agents.anomaly_agent import AnomalyAgent
 from .agents.base import RunContext
+from .agents.correlation_agent import CorrelationAgent
 from .agents.parser_agent import ParserAgent
 from .config import get_settings
 from .llm import LLMClient
@@ -14,7 +15,8 @@ def run_day1(targets: list[str], no_llm: bool | None = None, reparse: bool = Fal
              max_lines: int | None = None, narrate_top: int = 3, settings=None) -> tuple[Day1Insights | None, RunContext]:
     s = settings or get_settings()
     ctx = RunContext(settings=s, llm=LLMClient(s, no_llm=no_llm))
-    pipeline = [ParserAgent(targets, reparse=reparse, max_lines=max_lines), AnomalyAgent(narrate_top), ReporterAgent()]
+    pipeline = [ParserAgent(targets, reparse=reparse, max_lines=max_lines), AnomalyAgent(narrate_top), CorrelationAgent(),
+                ReporterAgent()]
     for agent in pipeline:
         tr = agent.run(ctx)
         if tr.status == "error" and not isinstance(agent, ReporterAgent):
