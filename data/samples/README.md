@@ -18,3 +18,11 @@ Exact source line ranges and all counts are in `manifest.json` (computed by the 
 - **OpenStack (Loghub release):** 207,820 lines in 3 files; **only 4 labelled anomalous VM instances**, all in `openstack_abnormal.log` (198 instances total in that file). The "508 / 5,452" figure circulating in the team PDF is from a different, extended dataset and does not apply here.
 - **OpenStack abnormal run has 0 ERROR lines** (18,159 INFO, 275 WARNING), while the *normal* runs contain ERROR (25 and 169) and CRITICAL (1 each) lines. Naive error-count detection would be backwards on this dataset.
 - **Measurable signal:** labelled anomalous VMs took 29.46–50.72 s to spawn; normal VMs in the normal runs never exceeded 22.56 s (mean ≈ 19.8 s).
+
+## Full-dataset parse results (M2, this laptop, 50k-line chunks)
+| Dataset | Lines | Unparsed | Templates | Labelled anomalous | Time | Throughput | Peak RAM | Parquet |
+|---|---|---|---|---|---|---|---|---|
+| OpenStack | 207,820 | 0 | 53 | 4 instances | 9.0 s | ~23k lines/s | 386 MB | 27 MB |
+| BGL | 4,747,963 | 10 (corrupted source lines, kept raw) | 1,133 | 348,460 lines | 111 s | ~43k lines/s | 648 MB | 276 MB |
+
+RAM is set by chunk size, not file size (BGL is 23x bigger than OpenStack and needs under 2x the RAM).
