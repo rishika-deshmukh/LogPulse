@@ -1,0 +1,159 @@
+{
+  "source": "Loghub (Zenodo record 8196385)",
+  "files": {
+    "openstack_normal_sample.log": {
+      "source_file": "OpenStack/openstack_normal1.log",
+      "source_lines": [
+        1,
+        4000
+      ],
+      "line_offset": 0,
+      "lines": 4000,
+      "time_start": "2017-05-16 00:00:00.008",
+      "time_end": "2017-05-16 00:29:49.667",
+      "levels": {
+        "INFO": 3936,
+        "WARNING": 64
+      },
+      "instances": 44,
+      "labelled_anomalous_instances_present": [],
+      "lines_mentioning_anomalous_instances": 0,
+      "spawn_seconds_anomalous": {},
+      "spawn_seconds_normal_max": 21.03,
+      "spawn_seconds_normal_mean": 19.72
+    },
+    "openstack_abnormal_sample.log": {
+      "source_file": "OpenStack/openstack_abnormal.log",
+      "source_lines": [
+        11001,
+        17400
+      ],
+      "line_offset": 11000,
+      "lines": 6400,
+      "time_start": "2017-05-14 21:01:00.311",
+      "time_end": "2017-05-14 21:48:40.336",
+      "levels": {
+        "INFO": 6301,
+        "WARNING": 99
+      },
+      "instances": 68,
+      "labelled_anomalous_instances_present": [
+        "1643649d-2f42-4303-bfcd-7798baec19f9",
+        "544fd51c-4edc-4780-baae-ba1d80a0acfc",
+        "a445709b-6ad0-40ec-8860-bec60b6ca0c2",
+        "ae651dff-c7ad-43d6-ac96-bbcd820ccca8"
+      ],
+      "lines_mentioning_anomalous_instances": 100,
+      "spawn_seconds_anomalous": {
+        "544fd51c-4edc-4780-baae-ba1d80a0acfc": 41.81,
+        "ae651dff-c7ad-43d6-ac96-bbcd820ccca8": 29.46,
+        "a445709b-6ad0-40ec-8860-bec60b6ca0c2": 50.72,
+        "1643649d-2f42-4303-bfcd-7798baec19f9": 31.27
+      },
+      "spawn_seconds_normal_max": 26.69,
+      "spawn_seconds_normal_mean": 19.86
+    },
+    "bgl_sample.log": {
+      "source_file": "BGL/BGL.log",
+      "source_lines": [
+        12001,
+        22000
+      ],
+      "line_offset": 12000,
+      "lines": 10000,
+      "time_start_utc": "2005-06-04T00:33:27+00:00",
+      "time_end_utc": "2005-06-05T07:36:02+00:00",
+      "alert_lines": 2121,
+      "alert_types": {
+        "APPREAD": 2040,
+        "KERNDTLB": 81
+      }
+    },
+    "hdfs_2k.log": {
+      "source_url": "https://raw.githubusercontent.com/logpai/loghub/master/HDFS/HDFS_2k.log",
+      "lines": 2000,
+      "labelled": false
+    },
+    "openssh_2k.log": {
+      "source_url": "https://raw.githubusercontent.com/logpai/loghub/master/OpenSSH/OpenSSH_2k.log",
+      "lines": 1999,
+      "labelled": false
+    },
+    "spark_2k.log": {
+      "source_url": "https://raw.githubusercontent.com/logpai/loghub/master/Spark/Spark_2k.log",
+      "lines": 2000,
+      "labelled": false
+    }
+  },
+  "full_datasets": {
+    "bgl": {
+      "lines": 4747963,
+      "alert_lines": 348460,
+      "time_start_utc": "2005-06-03T22:42:50+00:00",
+      "time_end_utc": "2006-01-04T16:00:05+00:00",
+      "alert_type_count": 41
+    },
+    "openstack": {
+      "openstack_normal1.log": {
+        "lines": 52312,
+        "time_start": "2017-05-16 00:00:00.008",
+        "time_end": "2017-05-16 06:25:02.870",
+        "levels": {
+          "INFO": 51431,
+          "WARNING": 855,
+          "ERROR": 25,
+          "CRITICAL": 1
+        },
+        "instances": 557,
+        "labelled_anomalous_instances_present": [],
+        "lines_mentioning_anomalous_instances": 0,
+        "spawn_seconds_anomalous": {},
+        "spawn_seconds_normal_max": 22.15,
+        "spawn_seconds_normal_mean": 19.78
+      },
+      "openstack_normal2.log": {
+        "lines": 137074,
+        "time_start": "2017-05-16 15:15:54.960",
+        "time_end": "2017-05-17 12:02:35.320",
+        "levels": {
+          "INFO": 134916,
+          "WARNING": 1988,
+          "ERROR": 169,
+          "CRITICAL": 1
+        },
+        "instances": 1315,
+        "labelled_anomalous_instances_present": [],
+        "lines_mentioning_anomalous_instances": 0,
+        "spawn_seconds_anomalous": {},
+        "spawn_seconds_normal_max": 22.56,
+        "spawn_seconds_normal_mean": 19.79
+      },
+      "openstack_abnormal.log": {
+        "lines": 18434,
+        "time_start": "2017-05-14 19:39:01.445",
+        "time_end": "2017-05-14 21:56:25.531",
+        "levels": {
+          "INFO": 18159,
+          "WARNING": 275
+        },
+        "instances": 198,
+        "labelled_anomalous_instances_present": [
+          "1643649d-2f42-4303-bfcd-7798baec19f9",
+          "544fd51c-4edc-4780-baae-ba1d80a0acfc",
+          "a445709b-6ad0-40ec-8860-bec60b6ca0c2",
+          "ae651dff-c7ad-43d6-ac96-bbcd820ccca8"
+        ],
+        "lines_mentioning_anomalous_instances": 100,
+        "spawn_seconds_anomalous": {
+          "544fd51c-4edc-4780-baae-ba1d80a0acfc": 41.81,
+          "ae651dff-c7ad-43d6-ac96-bbcd820ccca8": 29.46,
+          "a445709b-6ad0-40ec-8860-bec60b6ca0c2": 50.72,
+          "1643649d-2f42-4303-bfcd-7798baec19f9": 31.27
+        },
+        "spawn_seconds_normal_max": 26.69,
+        "spawn_seconds_normal_mean": 19.84
+      },
+      "labelled_anomalous_instances": 4
+    }
+  }
+}

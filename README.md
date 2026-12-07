@@ -1,0 +1,24 @@
+# LogPulse — Predictive Incident Intelligence
+
+Multi-agent system that turns historical logs (Loghub OpenStack, BGL, HDFS, custom uploads) into anomaly, correlation, prediction and remediation insights. Deterministic-first: Python computes every number; the LLM (Groq → Gemini fallback) only writes grounded prose. Runs fully offline with `--no-llm`.
+
+## Quick start
+```bash
+python -m venv .venv            # Python 3.11+
+.venv/Scripts/python -m pip install -e ".[llm,dev]"
+.venv/Scripts/python scripts/download_loghub.py --datasets openstack bgl
+.venv/Scripts/python scripts/make_samples.py
+.venv/Scripts/python -m pytest -q
+```
+
+## Status
+| Milestone | State |
+|---|---|
+| M1 Setup & data | done |
+| M2 Ingest, parse, store | — |
+| M3 Key events, metrics, exploration | — |
+| M4 Anomaly detection + validation | — |
+| M5 Agents + checkpoint report | — |
+| M6 Dashboard, packaging, sign-off | — |
+
+See `PLAN.md` for the full plan and `data/samples/README.md` for verified dataset facts.
