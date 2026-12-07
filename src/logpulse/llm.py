@@ -295,8 +295,20 @@ SYSTEM_PROMPT = (
 )
 
 
-def narrate(client: LLMClient | None, task: str, facts: dict, max_words: int = 120) -> LLMResult:
-    """Ask for prose about `facts`; mask PII first; accept only grounded text (one retry with feedback)."""
+def _check(text: str, facts: Any, banned: tuple[str, ...]) -> GroundingReport:
+    rep = check_grounding(text, facts)
+    low = text.lower()
+    hits = [w for w in banned if re.search(r"(?<![a-z])" + re.escape(w.lower()), low)]
+    if hits:
+        rep.passed = False
+        rep.unsupported += [f"banned word '{w}'" for w in hits]
+    return rep
+
+
+def narrate(client: LLMClient | None, task: str, facts: dict, max_words: int = 120,
+            banned: tuple[str, ...] = ()) -> LLMResult:
+    """Ask for prose about `facts`; mask PII first; accept only grounded text that avoids `banned` jargon
+    (one retry with feedback, then None so the caller uses its deterministic text)."""
     if client is None or not client.enabled:
         return LLMResult(text=None)
     masked, _ = mask_obj(facts)
@@ -306,16 +318,16 @@ def narrate(client: LLMClient | None, task: str, facts: dict, max_words: int = 1
     if res.text is None:
         return res
     res.text = normalize_text(res.text)
-    rep = check_grounding(res.text, masked)
+    rep = _check(res.text, masked, banned)
     if rep.passed:
         res.grounded = True
         return res
-    retry = client.complete(SYSTEM_PROMPT, prompt + "\n\nYour previous answer used values that are not in the "
-                            f"fact pack: {rep.unsupported}. Rewrite it using only fact-pack values.")
+    retry = client.complete(SYSTEM_PROMPT, prompt + "\n\nYour previous answer was rejected because of: "
+                            f"{rep.unsupported}. Rewrite it using only fact-pack values and none of the banned words.")
     retry.attempts = res.attempts + retry.attempts
     if retry.text is not None:
         retry.text = normalize_text(retry.text)
-        rep2 = check_grounding(retry.text, masked)
+        rep2 = _check(retry.text, masked, banned)
         if rep2.passed:
             retry.grounded = True
             return retry

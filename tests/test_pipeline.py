@@ -78,3 +78,9 @@ def test_verdicts_are_honest():
     v2 = " ".join(verdicts([_score(detector="hybrid", incidents_total=2, incidents_warned_early=1,
                                    early_warnings_expected_by_chance=0.3)]))
     assert "too few" in v2 and "some early-warning skill" not in v2
+
+
+def test_summary_is_plain_english(day1):
+    ins, _, _ = day1
+    assert "templates" not in ins.summary and "hybrid" not in ins.summary
+    assert "openssh_2k.log (SSH server login log)" in ins.summary or "openssh_2k (SSH server login log)" in ins.summary

@@ -109,3 +109,9 @@ def test_typographic_unicode_is_normalized_before_grounding(tmp_path):
 def test_dates_in_words_match_fact_dates():
     assert check_grounding("It began on 5 August 2005 at 00:30.", FACTS).passed
     assert not check_grounding("It began on 9 August 2005.", FACTS).passed
+
+
+def test_banned_jargon_is_rejected_then_retried(tmp_path):
+    c = FakeClient(tmp_path, {"groq": ["The Day 1 pipeline found 3 templates.", "F1 was 0.41."], "gemini": []})
+    r = narrate(c, "explain", FACTS, banned=("day 1", "pipeline", "template"))
+    assert r.grounded and r.text == "F1 was 0.41."

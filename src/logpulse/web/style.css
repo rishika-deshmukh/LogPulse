@@ -45,7 +45,7 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; display: flex
 .verdicts { margin: 0; padding-left: 18px; }
 .verdicts li { margin: 3px 0; }
 .verdicts li.warn::marker { content: "⚠ "; }
-.narrative { font-style: italic; color: var(--text-secondary); border-left: 3px solid var(--border); padding-left: 10px; }
+.narrative { font-size: 15px; line-height: 1.6; margin: 4px 0 2px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 th { text-align: left; color: var(--text-secondary); font-weight: 600; border-bottom: 1px solid var(--axis); padding: 6px 8px; white-space: nowrap; }
 td { border-bottom: 1px solid var(--grid); padding: 6px 8px; vertical-align: top; }

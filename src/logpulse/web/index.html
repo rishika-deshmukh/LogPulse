@@ -11,10 +11,10 @@
 <body>
 <div class="viz-root">
 <header class="topbar">
-  <div class="brand">LogPulse <span class="muted">Day 1 · detection &amp; validation</span></div>
+  <div class="brand">LogPulse <span class="muted">incident detection from logs</span></div>
   <div class="controls">
-    <label>Report <select id="runSel"><option value="">main (OpenStack + BGL)</option></select></label>
-    <label>Dataset <select id="dsSel"></select></label>
+    <label>Report <select id="runSel"><option value="">Benchmarks: OpenStack + BGL</option></select></label>
+    <label>Log <select id="dsSel"></select></label>
     <span id="llmBadge" class="badge">LLM: …</span>
   </div>
 </header>
@@ -25,37 +25,38 @@
   <section class="tiles" id="tiles"></section>
 
   <section class="card">
-    <h2>What the numbers say</h2>
-    <ul id="verdicts" class="verdicts"></ul>
+    <h2>Summary</h2>
     <p id="narrative" class="narrative" hidden></p>
+    <p id="narrNote" class="sub" hidden>Written by AI from the figures below; every number, date and name in it was checked against them.</p>
+    <ul id="verdicts" class="verdicts"></ul>
   </section>
 
   <section class="card">
     <div class="card-head">
-      <h2 id="volTitle">Log lines per window</h2>
+      <h2 id="volTitle">Log volume over time</h2>
       <button class="link" data-table="volTable">Show table</button>
     </div>
-    <p class="sub">Each point is one time window. Red diamonds = REAL_ANOMALY, grey circles = benign: volume changed but no error/security/failure signal moved (not alerted).</p>
+    <p class="sub">Each point is one time slot. Red diamonds = problem flagged; grey circles = only the volume changed, no rise in errors, failures or security events (not alerted).</p>
     <div class="chart-wrap"><canvas id="volChart" aria-label="Log volume per window with anomaly markers" role="img"></canvas></div>
     <div id="volTable" class="table-view" hidden></div>
   </section>
 
   <section class="card">
-    <h2>Error / fatal lines per window</h2>
-    <p class="sub">Same time axis. On BGL, error severity over-reports real alerts ~2.8x — why a static error threshold fails.</p>
+    <h2>Error lines over time</h2>
+    <p class="sub">Same time axis. Raw error counts are noisy (on BGL they over-count real alerts about 2.8x), which is why a fixed error threshold performs badly.</p>
     <div class="chart-wrap small"><canvas id="errChart" aria-label="Error lines per window" role="img"></canvas></div>
   </section>
 
   <section class="card">
-    <h2>Validation on held-out data</h2>
-    <p class="sub">Thresholds learned on the training split only. "Expected by chance" = early warnings a random alarm schedule at the same rate would get.</p>
+    <h2>How accurate is it?</h2>
+    <p class="sub">Tested only on data the detector never learned from. "Expected by chance" = early warnings that random alarms at the same rate would also get.</p>
     <div id="valTable"></div>
   </section>
 
   <section class="grid2">
     <div class="card">
-      <h2>Top anomalies</h2>
-      <p class="sub">Click a row to read the cited log lines straight from storage.</p>
+      <h2>Flagged problems</h2>
+      <p class="sub">Click a row to see the exact log lines behind it.</p>
       <div id="anomTable" class="scroll"></div>
     </div>
     <div class="card">
@@ -66,8 +67,8 @@
 
   <section class="grid2">
     <div class="card">
-      <h2>Entity risk preview</h2>
-      <p class="sub">Relative ranking for Day 2, not a probability.</p>
+      <h2>Most involved sources</h2>
+      <p class="sub">Ranked by how many flagged problems each source appears in. A ranking, not a probability.</p>
       <div id="riskTable" class="scroll"></div>
     </div>
     <div class="card">
@@ -88,7 +89,7 @@
       <div id="jobs"></div>
     </div>
     <div class="card">
-      <h2>Agent trace</h2>
+      <h2>Processing steps</h2>
       <div id="trace"></div>
       <p><a href="/api/checkpoint" id="cpLink" target="_blank">DAY1_CHECKPOINT.md</a> · <a href="/docs" target="_blank">API docs</a></p>
     </div>

@@ -37,6 +37,27 @@ function table(cols, rows, { numeric = [], onclick = null, highlight = null } = 
   return t;
 }
 
+const niceName = (d) => d.dataset.startsWith("upload_") && d.source_files.length
+  ? d.source_files[0].split(/[\\/]/).pop().replace(/^upload_[0-9a-f]+_/, "") : ({ bgl: "BGL", openstack: "OpenStack", hdfs: "HDFS" }[d.dataset] || d.dataset);
+
+const DETECTOR_NAMES = { static_threshold: "Fixed error threshold (baseline)", zscore_band: "Sudden jump only",
+  isolation_forest: "Unusual-mix model only", novel_template: "New error message only", hybrid: "LogPulse (combined)",
+  robust_zscore: "Outlier rule only" };
+const SIGNAL_NAMES = { error_count: "error lines", warn_count: "warnings", failure_count: "failure messages",
+  security_count: "security events", timeout_count: "timeouts", restart_count: "restarts", slow_request_count: "slow requests",
+  slow_op_count: "slow operations", p95_latency_ms: "request latency (ms)", log_count: "total lines",
+  novel_error_templates: "new error messages", isolation_forest_outlier_score: "unusual mix of activity",
+  isolation_forest_score: "unusual mix of activity", js_divergence: "shift in message types",
+  dur_spawn_s: "VM start-up time (s)", dur_build_s: "VM build time (s)", dur_deallocate_s: "VM tear-down time (s)" };
+const strength = (z) => z === null || z === undefined ? "" : z >= 10 ? " (extremely high)" : z >= 5 ? " (far above normal)" : " (above normal)";
+function describe(a) {
+  const parts = a.signals.filter((s) => !/isolation_forest|js_divergence/.test(s.name) || a.signals.length === 1)
+    .slice(0, 3).map((s) => /isolation_forest|js_divergence/.test(s.name) ? SIGNAL_NAMES[s.name]
+      : `${fmt(s.value)} ${SIGNAL_NAMES[s.name] || s.name}${strength(s.z_score)}`);
+  const m = a.summary.match(/ in (\d+) lines/);
+  return (m ? `${Number(m[1]).toLocaleString()} lines: ` : "") + (parts.join(", ") || a.summary);
+}
+
 function showError(msg) { const e = $("err"); e.hidden = false; e.textContent = msg; }
 
 // ------------------------------------------------------------------ loading
@@ -52,7 +73,7 @@ async function loadRun(run) {
     return;
   }
   const sel = $("dsSel");
-  sel.replaceChildren(...state.insights.datasets.map((d) => el("option", { value: d.dataset, text: d.dataset })));
+  sel.replaceChildren(...state.insights.datasets.map((d) => el("option", { value: d.dataset, text: niceName(d) })));
   renderGlobal();
   await loadDataset(sel.value);
 }
@@ -63,7 +84,8 @@ function renderGlobal() {
   ul.replaceChildren(...ins.summary.split("\n").filter(Boolean).map((s) =>
     el("li", { class: /NO early|WORSE|too few|only \d+ labelled/.test(s) ? "warn" : "", text: s })));
   $("narrative").hidden = !ins.narrative;
-  $("narrative").textContent = ins.narrative ? `LLM summary (grounding-checked): ${ins.narrative}` : "";
+  $("narrative").textContent = ins.narrative || "";
+  $("narrNote").hidden = !ins.narrative;
   $("trace").replaceChildren(table(["agent", "status", "seconds", "LLM", "grounded"],
     ins.trace.map((t) => ({ cells: [t.agent, t.status,
       fmt((new Date(t.finished_at) - new Date(t.started_at)) / 1000, 3),
@@ -96,14 +118,14 @@ function renderTiles(prof, win, anoms) {
   const benign = win ? win.classification.filter((c) => c === "BENIGN_TRAFFIC_SPIKE").length : 0;
   const ent = anoms.filter((a) => a.detector === "entity_profile").length;
   const tiles = [
-    ["Log lines", fmt(prof.total_lines), `${prof.unparsed_lines} unparsed · ${prof.log_format}`],
-    ["Templates (Drain3)", fmt(prof.template_count), `${fmt(prof.entity_count)} entities`],
-    ["Real anomalies", fmt(real + ent), `${real} windows · ${ent} entities`],
-    ["Benign spikes gated", fmt(benign), "traffic-only, not alerted"],
+    ["Log lines", fmt(prof.total_lines), `${fmt(prof.unparsed_lines)} unreadable lines`],
+    ["Distinct message types", fmt(prof.template_count), `${fmt(prof.entity_count)} distinct sources`],
+    ["Problems flagged", fmt(real + ent), ent ? `${real} time periods · ${ent} individual items` : "time periods with a real rise in trouble"],
+    ["Volume-only changes", fmt(benign), "busy or quiet periods, not alerted"],
   ];
-  if (hy) tiles.push(["Hybrid F1 (held-out)", fmt(hy.f1, 2), `static threshold ${fmt(st ? st.f1 : null, 2)} · P ${fmt(hy.precision, 2)} R ${fmt(hy.recall, 2)}`],
+  if (hy) tiles.push(["Detection score (F1)", fmt(hy.f1, 2), `fixed threshold: ${fmt(st ? st.f1 : null, 2)} · precision ${fmt(hy.precision, 2)} · recall ${fmt(hy.recall, 2)}`],
     ["Incidents caught", `${hy.incidents_detected}/${hy.incidents_total}`, `median ${fmt(Math.abs(hy.median_lead_time_min), 2)} min ${hy.median_lead_time_min > 0 ? "before" : "after"} onset`]);
-  if (he) tiles.push(["Entity precision / recall", `${fmt(he.precision, 2)} / ${fmt(he.recall, 2)}`, `${he.tp} TP · ${he.fp} FP · ${he.fn} FN`]);
+  if (he) tiles.push(["Faulty items: precision / recall", `${fmt(he.precision, 2)} / ${fmt(he.recall, 2)}`, `${he.tp} found · ${he.fp} false alarm · ${he.fn} missed`]);
   $("tiles").replaceChildren(...tiles.map(([l, v, d]) => el("div", { class: "tile" }, el("div", { class: "l", text: l }), el("div", { class: "v", text: v }), el("div", { class: "d", text: d }))));
 }
 
@@ -140,19 +162,19 @@ function renderCharts(w) {
     return out;
   };
   const marks = (cls) => w.t.map((t, i) => ({ x: t, y: w.log_count[i], c: w.classification[i] })).filter((p) => p.c === cls);
-  $("volTitle").textContent = `Log lines per ${w.window_s}s window`;
+  $("volTitle").textContent = `Log volume over time (lines per ${w.window_s >= 3600 ? w.window_s / 3600 + " h" : w.window_s >= 60 ? w.window_s / 60 + " min" : w.window_s + " s"})`;
   state.charts.vol = new Chart($("volChart"), {
     type: "line",
     data: { datasets: [
       { label: "log lines", data: pts(w.log_count), borderColor: css("--series-1"), borderWidth: 2, pointRadius: 0, tension: 0 },
-      { type: "scatter", label: "REAL_ANOMALY", data: marks("REAL_ANOMALY"), pointStyle: "rectRot", pointRadius: 5, pointHoverRadius: 7,
+      { type: "scatter", label: "problem flagged", data: marks("REAL_ANOMALY"), pointStyle: "rectRot", pointRadius: 5, pointHoverRadius: 7,
         backgroundColor: css("--critical"), borderColor: css("--surface-1"), borderWidth: 2 },
       { type: "scatter", label: "benign (traffic only)", data: marks("BENIGN_TRAFFIC_SPIKE"), pointRadius: 4, pointHoverRadius: 6,
         backgroundColor: css("--neutral"), borderColor: css("--surface-1"), borderWidth: 2 },
     ] },
-    options: baseOptions("lines / window", w),
+    options: baseOptions("lines", w),
   });
-  const eo = baseOptions("error lines / window", w);
+  const eo = baseOptions("error lines", w);
   eo.plugins.legend.display = false;
   state.charts.err = new Chart($("errChart"), {
     type: "line",
@@ -171,29 +193,29 @@ function renderValidation(name) {
   if (!s.length) { $("valTable").replaceChildren(el("p", { class: "muted", text: "No ground-truth labels for this dataset: detections are unvalidated." })); return; }
   const win = s.filter((x) => x.level === "window"), ent = s.filter((x) => x.level === "entity");
   const parts = [];
-  if (win.length) parts.push(table(["detector", "precision", "recall", "F1", "false alarms/day", "incidents caught", "early warnings", "expected by chance", "median lead min"],
-    win.map((x) => ({ d: x, cells: [x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), fmt(x.false_alarms_per_day, 2),
+  if (win.length) parts.push(table(["method", "precision", "recall", "F1", "false alarms/day", "incidents caught", "early warnings", "expected by chance", "median lead min"],
+    win.map((x) => ({ d: x, cells: [DETECTOR_NAMES[x.detector] || x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), fmt(x.false_alarms_per_day, 2),
       `${x.incidents_detected}/${x.incidents_total}`, fmt(x.incidents_warned_early), fmt(x.early_warnings_expected_by_chance), fmt(x.median_lead_time_min, 2)] })),
     { numeric: ["precision", "recall", "F1", "false alarms/day", "early warnings", "expected by chance", "median lead min"], highlight: (r) => r.d.detector === "hybrid" }));
-  if (ent.length) parts.push(table(["entity detector", "precision", "recall", "F1", "TP", "FP", "FN", "entities"],
-    ent.map((x) => ({ d: x, cells: [x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), x.tp, x.fp, x.fn, x.windows_evaluated] })),
-    { numeric: ["precision", "recall", "F1", "TP", "FP", "FN", "entities"], highlight: (r) => r.d.detector === "hybrid" }));
+  if (ent.length) parts.push(table(["method (per item)", "precision", "recall", "F1", "found", "false alarms", "missed", "items tested"],
+    ent.map((x) => ({ d: x, cells: [DETECTOR_NAMES[x.detector] || x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), x.tp, x.fp, x.fn, x.windows_evaluated] })),
+    { numeric: ["precision", "recall", "F1", "found", "false alarms", "missed", "items tested"], highlight: (r) => r.d.detector === "hybrid" }));
   $("valTable").replaceChildren(...parts);
 }
 
 function renderAnomalies(name, anoms) {
   const real = anoms.filter((a) => a.classification === "REAL_ANOMALY").slice(0, 100);
-  if (!real.length) { $("anomTable").replaceChildren(el("p", { class: "muted", text: "No real anomalies." })); return; }
-  $("anomTable").replaceChildren(table(["severity", "when (UTC) / entity", "summary"],
+  if (!real.length) { $("anomTable").replaceChildren(el("p", { class: "muted", text: "No problems flagged." })); return; }
+  $("anomTable").replaceChildren(table(["severity", "when (UTC) / item", "what happened"],
     real.map((a) => ({ a, cells: [el("span", { class: `sev ${a.severity}`, text: a.severity }),
-      a.entity_ids.length ? a.entity_ids[0].slice(0, 18) : a.window_start.slice(0, 16).replace("T", " "), a.summary] })),
+      a.entity_ids.length ? a.entity_ids[0].slice(0, 18) : a.window_start.slice(0, 16).replace("T", " "), describe(a)] })),
     { onclick: (r) => showEvidence(name, r.a) }));
 }
 
 async function showEvidence(name, a) {
   const box = $("evidence");
   box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
-  const parts = [el("p", {}, el("strong", { text: a.anomaly_id }), ` · score ${fmt(a.score, 2)} · ${a.signals.map((s) => `${s.name}=${fmt(s.value)}${s.z_score !== null ? ` (z=${fmt(s.z_score, 3)})` : ""}`).join(", ")}`)];
+  const parts = [el("p", {}, el("strong", { text: `${a.severity[0] + a.severity.slice(1).toLowerCase()} · ${a.entity_ids.length ? a.entity_ids[0] : a.window_start.slice(0, 16).replace("T", " ") + " UTC"}` }), ` — ${describe(a)}`)];
   if (a.narrative) parts.push(el("p", { class: "narrative", text: a.narrative }));
   for (const e of a.evidence) {
     try {
@@ -211,7 +233,7 @@ function renderRisks(name) {
   const r = state.insights.entity_risks.filter((x) => x.dataset === name).slice(0, 25);
   $("riskTable").replaceChildren(r.length ? table(["entity", "type", "risk", "anomaly hits", "errors", "lines"],
     r.map((x) => ({ cells: [x.entity_id, x.entity_type, el("span", { class: `sev ${x.risk_indicator}`, text: x.risk_indicator }), fmt(x.anomaly_count), fmt(x.error_count), fmt(x.line_count)] })),
-    { numeric: ["anomaly hits", "errors", "lines"] }) : el("p", { class: "muted", text: "No entities extracted." }));
+    { numeric: ["anomaly hits", "errors", "lines"] }) : el("p", { class: "muted", text: "No sources identified." }));
 }
 
 function renderWarnings(name) {
@@ -220,7 +242,7 @@ function renderWarnings(name) {
   const kids = [];
   if (hy && hy.early_warnings_expected_by_chance !== null)
     kids.push(el("p", {}, `${hy.incidents_warned_early} early warnings vs ${fmt(hy.early_warnings_expected_by_chance)} expected by chance. `,
-      el("strong", { text: hy.incidents_total < 20 ? "Too few incidents to judge." : hy.incidents_warned_early > hy.early_warnings_expected_by_chance ? "Above chance." : "Not above chance: Day 1 detects, it does not yet predict." })));
+      el("strong", { text: hy.incidents_total < 20 ? "Too few incidents to judge." : hy.incidents_warned_early > hy.early_warnings_expected_by_chance ? "Above chance." : "Not above chance: it detects problems, it does not yet predict them." })));
   if (!w.length) kids.push(el("p", { class: "muted", text: "No early warnings for this dataset." }));
   else kids.push(table(["warning (UTC)", "lead min", "first alert line"], w.slice(0, 30).map((x) => ({ cells: [
     (x.warning_ts || "").slice(0, 16).replace("T", " "), fmt(x.lead_time_minutes, 3),
@@ -239,7 +261,7 @@ async function refreshJobs() {
 
 function addRunOption(j) {
   if ([...$("runSel").options].some((o) => o.value === j.id)) return;
-  $("runSel").append(el("option", { value: j.id, text: `upload: ${j.targets[0].replace(/^upload_[0-9a-f]+_/, "")}` }));
+  $("runSel").append(el("option", { value: j.id, text: `Uploaded: ${j.targets[0].replace(/^upload_[0-9a-f]+_/, "")}` }));
 }
 
 async function pollJob(id) {

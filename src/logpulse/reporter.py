@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,43 +33,97 @@ def _dt(d) -> str:
     return d.strftime("%Y-%m-%d %H:%M") if d else "—"
 
 
-def verdicts(scores: list[DetectionScore]) -> list[str]:
-    """Deterministic, honest one-liners comparing the hybrid against baselines and chance."""
+SYSTEM_NAMES = {
+    "openssh": "SSH server login log", "bgl": "BlueGene/L supercomputer system log",
+    "openstack": "cloud compute and API log", "hdfs": "Hadoop HDFS storage log",
+    "spark": "Apache Spark job log", "csv": "CSV event log", "jsonl": "JSON event log", "generic": "application log",
+}
+ENTITY_WORDS = {"instance": "VMs", "block": "storage blocks", "node": "nodes", "ip": "IP addresses", "app": "apps"}
+SIGNAL_WORDS = {
+    "error_count": "error lines", "warn_count": "warnings", "failure_count": "failure messages",
+    "security_count": "security-related messages", "timeout_count": "timeouts",
+    "restart_count": "restarts", "slow_request_count": "slow requests", "slow_op_count": "slow operations",
+    "p95_latency_ms": "request latency (ms)", "log_count": "total log volume",
+    "novel_error_templates": "error messages never seen before",
+    "isolation_forest_outlier_score": "an unusual mix of activity", "isolation_forest_score": "an unusual mix of activity",
+    "js_divergence": "a shift in the kind of messages logged",
+    "dur_spawn_s": "VM start-up time (s)", "dur_build_s": "VM build time (s)", "dur_deallocate_s": "VM tear-down time (s)",
+}
+
+
+def display_name(p) -> str:
+    """'upload_<job>_ssh' -> 'SSH.log' (the file the user uploaded); built-in datasets keep their name."""
+    if p.dataset.startswith("upload_") and p.source_files:
+        return re.sub(r"^upload_[0-9a-f]+_", "", Path(p.source_files[0]).name)
+    return {"bgl": "BGL", "openstack": "OpenStack", "hdfs": "HDFS"}.get(p.dataset, p.dataset)
+
+
+def human_time(d, with_year: bool = True) -> str:
+    if d is None:
+        return "?"
+    return d.strftime("%d %b %Y %H:%M" if with_year else "%d %b %H:%M").lstrip("0")
+
+
+def _has_year(p) -> bool:
+    return p.log_format.value != "openssh"  # syslog-style stamps carry no year; ours is a placeholder
+
+
+def verdicts(scores: list[DetectionScore], names: dict[str, str] | None = None,
+             etypes: dict[str, str] | None = None) -> list[str]:
+    """Deterministic, honest, plain-English one-liners: LogPulse vs a fixed threshold and vs chance."""
+    names, etypes = names or {}, etypes or {}
     by = {(s.dataset, s.level, s.detector): s for s in scores}
     out = []
     for (ds, lvl, det), h in by.items():
         if det != "hybrid":
             continue
+        nm = names.get(ds, ds)
         if lvl == "window":
             st = by.get((ds, "window", "static_threshold"))
             if st:
                 if st.f1 and h.f1 >= st.f1:
                     cmp = f"{h.f1 / st.f1:.1f}x better"
                 elif st.f1:
-                    cmp = "WORSE than the static threshold"
+                    cmp = "WORSE than the fixed threshold"
                 else:
-                    cmp = "static threshold caught nothing"
-                out.append(f"{ds}: hybrid F1 {h.f1:.2f} vs static threshold {st.f1:.2f} ({cmp}); "
-                           f"incidents caught {h.incidents_detected}/{h.incidents_total} vs {st.incidents_detected}.")
+                    cmp = "the fixed threshold caught nothing"
+                out.append(f"{nm}: LogPulse caught {h.incidents_detected} of {h.incidents_total} labelled incidents, "
+                           f"a fixed error-count threshold caught {st.incidents_detected} (F1 {h.f1:.2f} vs {st.f1:.2f}, "
+                           f"{cmp}). {h.precision:.0%} of its alerts were real; {_fmt(h.false_alarms_per_day)} false alarms per day.")
             if h.incidents_total is not None and h.incidents_total < MIN_INCIDENTS_FOR_CLAIMS:
-                out.append(f"{ds}: only {h.incidents_total} held-out incidents - too few to judge early-warning skill.")
+                out.append(f"{nm}: only {h.incidents_total} labelled incidents in the test period - too few to judge early warning.")
             elif h.early_warnings_expected_by_chance is not None and h.incidents_warned_early is not None:
                 if h.incidents_warned_early > h.early_warnings_expected_by_chance:
-                    out.append(f"{ds}: {h.incidents_warned_early} early warnings vs "
-                               f"{h.early_warnings_expected_by_chance} expected by chance: some early-warning skill.")
+                    out.append(f"{nm}: it alarmed before {h.incidents_warned_early} incidents started, more than random "
+                               f"alarms would ({h.early_warnings_expected_by_chance}): some early-warning skill.")
                 else:
-                    out.append(f"{ds}: {h.incidents_warned_early} early warnings vs "
-                               f"{h.early_warnings_expected_by_chance} expected by chance at the same alarm rate: "
-                               "NO early-warning skill on Day 1 (detection only). Day 2 must beat this baseline.")
+                    out.append(f"{nm}: it alarmed before {h.incidents_warned_early} incidents started, no better than random "
+                               f"alarms at the same rate ({h.early_warnings_expected_by_chance}): NO early-warning skill yet. "
+                               "It detects incidents; it does not predict them.")
             if h.median_lead_time_min is not None:
                 when = "before" if h.median_lead_time_min > 0 else "after"
-                out.append(f"{ds}: median detection {abs(h.median_lead_time_min):.1f} min {when} incident onset.")
+                out.append(f"{nm}: the alarm typically comes {abs(h.median_lead_time_min):.1f} min {when} incident onset.")
         else:
-            out.append(f"{ds}: entity-level hybrid precision {h.precision:.2f}, recall {h.recall:.2f} "
-                       f"({h.tp} TP / {h.fp} FP / {h.fn} FN on {h.windows_evaluated} held-out entities).")
+            what = etypes.get(ds, "items")
+            out.append(f"{nm}: found {h.tp} of {h.tp + h.fn} labelled faulty {what}, with {h.fp} false alarm{'' if h.fp == 1 else 's'} among "
+                       f"{h.windows_evaluated} checked (precision {h.precision:.2f}, recall {h.recall:.2f}).")
             if h.tp + h.fn < 10:
-                out.append(f"{ds}: only {h.tp + h.fn} labelled positives - indicative, not statistically strong.")
+                out.append(f"{nm}: only {h.tp + h.fn} labelled examples, so treat this as indicative.")
     return out
+
+
+def _counts(res) -> tuple[int, int, int]:
+    if res is None:
+        return 0, 0, 0
+    n_win = int(res.windows["real_flag"].sum())
+    n_ent = sum(a.detector == "entity_profile" for a in res.anomalies)
+    return n_win, n_ent, int((res.windows["classification"] == "BENIGN_TRAFFIC_SPIKE").sum())
+
+
+def _etype(res) -> str | None:
+    if res is not None and res.entities is not None and not res.entities.empty:
+        return ENTITY_WORDS.get(str(res.entities["entity_type"].iloc[0]), "items")
+    return None
 
 
 def build_insights(ctx: RunContext) -> Day1Insights:
@@ -86,14 +141,20 @@ def build_insights(ctx: RunContext) -> Day1Insights:
         ev = evals.get(name, {})
         scores += ev.get("window_scores", []) + ev.get("entity_scores", [])
         warnings += ev.get("early_warnings", [])
+    names = {k: display_name(p) for k, p in profiles.items()}
     summary_lines = []
     for name, p in profiles.items():
         res = dets.get(name)
-        n_real = (int(res.windows["real_flag"].sum()) + sum(a.detector == "entity_profile" for a in res.anomalies)) if res else 0
-        n_benign = int((res.windows["classification"] == "BENIGN_TRAFFIC_SPIKE").sum()) if res else 0
-        summary_lines.append(f"{name}: {p.total_lines:,} lines, {p.template_count} templates, "
-                             f"{n_real} real anomalies, {n_benign} benign traffic spikes.")
-    summary_lines += verdicts(scores)
+        n_win, n_ent, n_benign = _counts(res)
+        flagged = f"{n_win + n_ent} unusual periods flagged for review"
+        if n_ent:
+            flagged = f"{n_win + n_ent} problems flagged ({n_win} time periods, {n_ent} individual {_etype(res)})"
+        y = _has_year(p)
+        summary_lines.append(
+            f"{names[name]} ({SYSTEM_NAMES.get(p.log_format.value, 'log')}): {p.total_lines:,} lines from "
+            f"{human_time(p.time_start, y)} to {human_time(p.time_end, y)}. {flagged}; {n_benign} periods where only "
+            "the traffic volume changed were not alerted.")
+    summary_lines += verdicts(scores, names, {k: _etype(r) or "items" for k, r in dets.items()})
     return Day1Insights(
         generated_at=datetime.now(timezone.utc),
         datasets=list(profiles.values()),
@@ -264,17 +325,81 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     return "\n".join(L)
 
 
+REVIEWER_TASK = (
+    "Write a short summary for a reviewer who has never seen this tool and is reading the results page. "
+    "Plain English, no bullet points, no headings, no quotation marks. For each log write 2 or 3 sentences: what "
+    "kind of system it is and the period covered; the one or two most significant problems (when, and what rose); "
+    "mention the overall activity totals in a short clause if they are notable; "
+    "and, in your own words, how far the results can be trusted, based on the 'how_reliable' facts (do not quote "
+    "them; if there is no labelled data, say the findings have not been checked against known incidents and never "
+    "call a result correct, confirmed or harmless). Describe what the facts name; do not reinterpret it (e.g. do "
+    "not turn 'security-related messages' into 'failed logins'). Write times as they appear in the facts and copy "
+    "numbers exactly as written (4,747,963, never 4.7 million or about 17,000)."
+)
+BANNED_JARGON = ("template", "day 1", "pipeline", "z-score", "z=", "hybrid", "isolation forest", "isolation_forest",
+                 "js divergence", "js_divergence", "dataset", "upload_", "anomaly score", "fact pack",
+                 "log-analytics run", "correctly classified", "non-issue", "reliability notes", '"')
+
+
+def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
+    """Everything the reviewer summary may say, already in plain words (the LLM only arranges it)."""
+    dets = ctx.state.get("detections", {})
+    explores = ctx.state.get("explore", {})
+    risks = ctx.state.get("entity_risks", {})
+    out = []
+    for p in ins.datasets:
+        res = dets.get(p.dataset)
+        y = _has_year(p)
+        n_win, n_ent, n_benign = _counts(res)
+        ke = explores.get(p.dataset, {}).get("key_event_totals", {})
+        mine = [a for a in ins.anomalies if a.dataset == p.dataset]
+        top = sorted(mine, key=lambda a: -a.score)[:2]
+        # also the largest flagged burst by volume: what a human would look at first on the chart
+        lines_of = lambda a: int(m.group(1)) if (m := re.search(r" in (\d+) lines", a.summary)) else 0
+        biggest = max(mine, key=lines_of, default=None)
+        if biggest is not None and biggest not in top and lines_of(biggest) > 0:
+            top.append(biggest)
+        incidents = []
+        for a in top:
+            what = [SIGNAL_WORDS.get(s.name, s.name) if s.name.startswith(("isolation_forest", "js_"))
+                    else f"{SIGNAL_WORDS.get(s.name, s.name.replace('_', ' '))}: {_fmt(s.value)}"
+                    for s in a.signals[:3]]  # model scores mean nothing to a reader: name them, no number
+            incidents.append({
+                "when": human_time(a.window_start, y) + (" to " + human_time(a.window_end, y) if not a.entity_ids else ""),
+                "lines_in_period": int(m.group(1)) if (m := re.search(r" in (\d+) lines", a.summary)) else None,
+                "what_stood_out": what,
+                "severity": a.severity.lower(),
+                "machine_or_item": a.entity_ids[0] if a.entity_ids else None,
+                "example_log_line": a.evidence[0].raw[:200] if a.evidence else None,
+            })
+        ents = [{"id": r.entity_id, "kind": ENTITY_WORDS.get(r.entity_type, r.entity_type),
+                 "problem_periods": r.anomaly_count, "error_lines": r.error_count}
+                for r in risks.get(p.dataset, [])[:3]]
+        scores = [s for s in ins.detection_scores if s.dataset == p.dataset]
+        reliability = [v for v in verdicts(scores, {p.dataset: display_name(p)},
+                                           {p.dataset: _etype(res) or "items"})] if scores else [
+            "No labelled data exists for this log, so these findings have not been checked against known incidents."]
+        out.append({
+            "log": display_name(p), "kind_of_system": SYSTEM_NAMES.get(p.log_format.value, "application log"),
+            "from": human_time(p.time_start, y), "to": human_time(p.time_end, y), "log_lines": p.total_lines,
+            "activity_totals": {"error lines": ke.get("error", 0), "warnings": ke.get("warning", 0),
+                                "security-related messages": ke.get("security", 0),
+                                "failure messages": ke.get("failure", 0), "timeouts": ke.get("timeout", 0),
+                                "restarts": ke.get("restart", 0)},
+            "problem_periods_flagged": n_win, "faulty_items_flagged": n_ent,
+            "busy_or_quiet_periods_not_alerted": n_benign,
+            "biggest_problems": incidents, "most_involved_sources": ents, "how_reliable": reliability,
+        })
+    return {"logs": out}
+
+
 class ReporterAgent(Agent):
     name = "reporter"
 
     def execute(self, ctx: RunContext, tr: AgentTrace) -> None:
         ins = build_insights(ctx)
-        facts = {"summary": ins.summary.splitlines(),
-                 "scores": [s.model_dump() for s in ins.detection_scores if s.detector in ("hybrid", "static_threshold")]}
-        res = narrate(ctx.llm, "Write a 3-4 sentence executive summary of this Day 1 log-analytics run for an "
-                               "engineering manager. Be honest about weaknesses stated in the facts. If the facts contain no "
-                               "validation scores, say the detections are unvalidated and do not call any result "
-                               "correct, accurate or a non-issue.", facts, 110)
+        facts = reviewer_facts(ctx, ins)
+        res = narrate(ctx.llm, REVIEWER_TASK, facts, 70 * len(ins.datasets) + 30, banned=BANNED_JARGON)
         self.record_llm(tr, res)
         ins.narrative = res.text
         out = Path(ctx.output_dir)
