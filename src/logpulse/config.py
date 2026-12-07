@@ -21,7 +21,7 @@ class Settings(BaseSettings):
 
     logpulse_data_dir: Path = Path("data")
     logpulse_output_dir: Path = Path("outputs")
-    logpulse_chunk_lines: int = 200_000
+    logpulse_chunk_lines: int = 50_000
     logpulse_max_upload_mb: int = 2048
 
     @property

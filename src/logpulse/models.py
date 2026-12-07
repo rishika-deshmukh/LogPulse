@@ -52,13 +52,17 @@ class LogRecord(_Model):
     ts: datetime | None = None
     ts_epoch: float | None = None
     service: str | None = None
+    component: str | None = None
     host: str | None = None
     level: Level = Level.UNKNOWN
     error_code: str | None = None
     entity_id: str | None = None
     entity_type: str | None = None
-    latency_ms: float | None = None
+    request_id: str | None = None
+    latency_ms: float | None = Field(default=None, description="request latency (e.g. OpenStack 'time:')")
+    duration_ms: float | None = Field(default=None, description="operation duration (e.g. 'Took X seconds')")
     status_code: int | None = None
+    parsed: bool = Field(default=True, description="False if the header regex did not match")
     template_id: int | None = None
     template: str | None = None
     is_novel_template: bool = False
