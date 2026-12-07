@@ -272,7 +272,9 @@ class ReporterAgent(Agent):
         facts = {"summary": ins.summary.splitlines(),
                  "scores": [s.model_dump() for s in ins.detection_scores if s.detector in ("hybrid", "static_threshold")]}
         res = narrate(ctx.llm, "Write a 3-4 sentence executive summary of this Day 1 log-analytics run for an "
-                               "engineering manager. Be honest about weaknesses stated in the facts.", facts, 110)
+                               "engineering manager. Be honest about weaknesses stated in the facts. If the facts contain no "
+                               "validation scores, say the detections are unvalidated and do not call any result "
+                               "correct, accurate or a non-issue.", facts, 110)
         self.record_llm(tr, res)
         ins.narrative = res.text
         out = Path(ctx.output_dir)
