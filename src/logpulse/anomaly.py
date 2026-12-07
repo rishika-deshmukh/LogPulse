@@ -162,6 +162,8 @@ def detect_windows(ds_dir: str | Path, cfg: DetectorConfig | None = None) -> tup
         "error|failure|timeout|security|restart|slow|latency|novel", regex=True)
     win.loc[candidate & ~trouble & if_trouble, "classification"] = "REAL_ANOMALY"
     win["real_flag"] = win["classification"] == "REAL_ANOMALY"
+    # benign windows can be unusually QUIET as well as busy: label the direction honestly in the summary
+    win["traffic_dip"] = win["log_count"] < win["log_count"].median()
     win["severity"] = np.select([win["hybrid_score"] >= 0.65, win["hybrid_score"] >= 0.35], ["HIGH", "MEDIUM"], "LOW")
 
     train_end = win["window_start"].iloc[min(n_train, len(win) - 1)].to_pydatetime()
@@ -332,7 +334,8 @@ def _signals(row: pd.Series) -> list[Signal]:
         if row.get(f"band_{f}"):
             sig.append(Signal(name=f, value=float(row[f]), z_score=round(float(row[f"z_{f}"]), 2)))
     if row.get("if_flag"):
-        sig.append(Signal(name="isolation_forest_score", value=round(float(row["if_score"]), 4), threshold=0.0))
+        # IF outlier score > 0 = more isolated than the training contamination cut-off
+        sig.append(Signal(name="isolation_forest_outlier_score", value=round(float(row["if_score"]), 4)))
     if row.get("novel_flag"):
         sig.append(Signal(name="novel_error_templates", value=float(row["novel_error_templates"]), threshold=0))
     if row.get("js_flag"):
@@ -348,7 +351,10 @@ def _summary(row: pd.Series, sigs: list[Signal]) -> str:
             parts.append(f"{s.name}={s.value:g} (z={s.z_score:g})")
         else:
             parts.append(f"{s.name}={s.value:g}")
-    kind = "Benign traffic spike" if row["classification"] == "BENIGN_TRAFFIC_SPIKE" else "Anomaly"
+    if row["classification"] == "BENIGN_TRAFFIC_SPIKE":
+        kind = "Benign traffic dip" if row.get("traffic_dip") else "Benign traffic spike"
+    else:
+        kind = "Anomaly"
     return f"{kind} in {int(row['log_count'])} lines: " + ", ".join(parts)
 
 
@@ -396,7 +402,7 @@ def detect(ds_dir: str | Path, cfg: DetectorConfig | None = None, max_window_ano
             feat = r["z_top_feature"]
             sigs = [Signal(name=feat, value=round(float(r[feat]), 3) if pd.notna(r[feat]) else 0.0,
                            baseline=None, z_score=round(float(r[f"zv_{feat}"]), 2), threshold=round(float(r["z_threshold"]), 2)),
-                    Signal(name="isolation_forest_score", value=round(float(r["if_score"]), 4))]
+                    Signal(name="isolation_forest_outlier_score", value=round(float(r["if_score"]), 4))]
             evid = eev.get(r["entity_id"], [])
             sev = "HIGH" if r["score"] >= 0.65 else "MEDIUM" if r["score"] >= 0.35 else "LOW"
             anomalies.append(Anomaly(

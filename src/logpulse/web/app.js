@@ -147,7 +147,7 @@ function renderCharts(w) {
       { label: "log lines", data: pts(w.log_count), borderColor: css("--series-1"), borderWidth: 2, pointRadius: 0, tension: 0 },
       { type: "scatter", label: "REAL_ANOMALY", data: marks("REAL_ANOMALY"), pointStyle: "rectRot", pointRadius: 5, pointHoverRadius: 7,
         backgroundColor: css("--critical"), borderColor: css("--surface-1"), borderWidth: 2 },
-      { type: "scatter", label: "benign spike", data: marks("BENIGN_TRAFFIC_SPIKE"), pointRadius: 4, pointHoverRadius: 6,
+      { type: "scatter", label: "benign (traffic only)", data: marks("BENIGN_TRAFFIC_SPIKE"), pointRadius: 4, pointHoverRadius: 6,
         backgroundColor: css("--neutral"), borderColor: css("--surface-1"), borderWidth: 2 },
     ] },
     options: baseOptions("lines / window", w),

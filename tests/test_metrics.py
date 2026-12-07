@@ -155,3 +155,14 @@ def test_explore_writes_report(os_ds, tmp_path):
     assert "nova-api" in saved["baseline_by_service"]
     assert (os_ds / "windows_60s.parquet").exists()
     assert rep["labels"]["anomalous"]["entities"] == 4
+
+
+def test_ssh_client_disconnect_is_not_a_restart():
+    import re
+
+    from logpulse.metrics import EVENT_PATTERNS
+    from logpulse.models import KeyEventType
+
+    rx = re.compile("(?i)" + EVENT_PATTERNS[KeyEventType.RESTART])
+    assert not rx.search("Received disconnect from 1.2.3.4: 11: Normal Shutdown, Thank you for playing [preauth]")
+    assert rx.search("System is shutting down") and rx.search("node restarted") and rx.search("shutdown -r now")

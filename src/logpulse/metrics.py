@@ -20,7 +20,9 @@ from .storage import connect, load_profile
 # e.g. OpenStack "VM Started (Lifecycle Event)" is normal lifecycle, not a restart.
 EVENT_PATTERNS: dict[KeyEventType, str] = {
     KeyEventType.TIMEOUT: r"(^|[^-\w])(timed? ?out|time-out)|deadline exceeded",  # RE2: no lookbehind; skips --timeout flags
-    KeyEventType.RESTART: r"\brestart(ed|ing)?\b|\breboot(ed|ing)?\b|has been (re)?started|shutting down|\bshutdown\b",
+    # bare "shutdown" is excluded: sshd logs "Received disconnect ...: Normal Shutdown" for every client hang-up
+    KeyEventType.RESTART: (r"\brestart(ed|ing)?\b|\breboot(ed|ing)?\b|has been (re)?started|shutting down"
+                           r"|\bshutdown\b(\s+(-[hr]|now|requested|initiated|complete|sequence|of))"),
     KeyEventType.SECURITY: r"authentication failure|failed password|invalid user|break-in|permission denied|unauthori[sz]ed",
     KeyEventType.FAILURE: r"\bfail(ed|ure|ures)?\b|\bfatal\b|\bpanic\b|\bcrash(ed)?\b|\babort(ed)?\b|\bexception\b|unable to|cannot|could not|not found",
 }
@@ -34,7 +36,7 @@ DEFAULT_WINDOW_S: dict[LogFormat, int] = {
     LogFormat.BGL: 300,
     LogFormat.HDFS: 60,
 }
-NICE_WINDOWS = [10, 30, 60, 300, 900, 3600, 21600, 86400]
+NICE_WINDOWS = [10, 30, 60, 300, 900, 1800, 3600, 7200, 21600, 86400]
 
 
 def choose_window(ds_dir: str | Path, target_windows: int = 400) -> int:

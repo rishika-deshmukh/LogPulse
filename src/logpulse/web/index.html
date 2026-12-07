@@ -35,7 +35,7 @@
       <h2 id="volTitle">Log lines per window</h2>
       <button class="link" data-table="volTable">Show table</button>
     </div>
-    <p class="sub">Each point is one time window. Red diamonds = REAL_ANOMALY, grey circles = benign traffic spike (gated out).</p>
+    <p class="sub">Each point is one time window. Red diamonds = REAL_ANOMALY, grey circles = benign: volume changed but no error/security/failure signal moved (not alerted).</p>
     <div class="chart-wrap"><canvas id="volChart" aria-label="Log volume per window with anomaly markers" role="img"></canvas></div>
     <div id="volTable" class="table-view" hidden></div>
   </section>

@@ -222,6 +222,18 @@ class LogParser:
     lines_seen: int = 0
     unparsed: int = 0
     _days: _DayCache = field(default_factory=_DayCache)
+    _year: int | None = None
+    _last_month: int | None = None
+
+    def _year_for(self, month: int) -> int:
+        """Syslog-style stamps have no year: start at assume_year and roll over when the month jumps back
+        (Dec 31 -> Jan 1), so a log that spans New Year stays in time order."""
+        if self._year is None:
+            self._year = self.assume_year
+        elif self._last_month is not None and month < self._last_month - 6:
+            self._year += 1
+        self._last_month = month
+        return self._year
 
     # ---------------------------------------------------------------- header split
     def _split(self, entry: RawEntry) -> tuple[dict, bool]:
@@ -269,7 +281,8 @@ class LogParser:
             out["component"] = g["component"]
             out["service"] = g["component"].split(".")[-1].split("$")[0]
         elif f == LogFormat.OPENSSH:
-            out["ts_epoch"] = self._days.epoch(self.assume_year, MONTHS[g["month"]], int(g["day"])) + _hms(g["time"])
+            mo = MONTHS[g["month"]]
+            out["ts_epoch"] = self._days.epoch(self._year_for(mo), mo, int(g["day"])) + _hms(g["time"])
             out["service"] = "sshd"
             out["component"] = "sshd"
             out["host"] = g["host"]
@@ -286,7 +299,8 @@ class LogParser:
         if g.get("iso"):
             out["ts_epoch"] = parse_iso(g["iso"])
         elif g.get("month") in MONTHS:
-            out["ts_epoch"] = self._days.epoch(self.assume_year, MONTHS[g["month"]], int(g["day"])) + _hms(g["time"])
+            mo = MONTHS[g["month"]]
+            out["ts_epoch"] = self._days.epoch(self._year_for(mo), mo, int(g["day"])) + _hms(g["time"])
         if g.get("level"):
             out["level"] = g["level"]
         if g.get("component"):

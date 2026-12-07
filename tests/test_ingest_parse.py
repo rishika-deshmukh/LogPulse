@@ -163,3 +163,14 @@ def test_iter_entries_skips_blank(tmp_path):
     p = tmp_path / "b.log"
     p.write_text("x\n\ny\n")
     assert [e.line_no for e in iter_entries(p)] == [1, 3]
+
+
+def test_syslog_year_rolls_over_new_year(tmp_path):
+    from logpulse.storage import build_dataset, query
+
+    f = tmp_path / "ssh.log"
+    f.write_text("Dec 31 23:59:58 h sshd[1]: Invalid user a from 1.2.3.4\n"
+                 "Jan  1 00:00:02 h sshd[2]: Invalid user b from 1.2.3.4\n")
+    build_dataset(f, dataset="ssh", processed_dir=tmp_path / "p")
+    rows = query(tmp_path / "p" / "ssh", "SELECT line_no, ts_epoch FROM records ORDER BY line_no")
+    assert rows[1]["ts_epoch"] - rows[0]["ts_epoch"] == 4  # 4 seconds later, not 364 days earlier
