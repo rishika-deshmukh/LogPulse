@@ -93,3 +93,17 @@ h3.sec { font-size: 13px; margin: 14px 0 6px; color: var(--text-secondary); text
 .graph text { font: 11px system-ui, sans-serif; fill: var(--text-primary); }
 .graph .edge-lbl { fill: var(--text-secondary); font-size: 10px; }
 .graph:empty { display: none; }
+
+/* collapsible "more detail" sections + agent tags */
+.agent { font-size: 11px; font-weight: 400; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: middle; }
+.more-title { font-size: 14px; margin: 8px 0 -4px; }
+details.fold > summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary h2 { margin: 0; }
+details.fold > summary::after { content: "Show ▾"; font-size: 12px; color: var(--text-secondary); }
+details.fold[open] > summary::after { content: "Hide ▴"; }
+details.fold[open] > summary { margin-bottom: 10px; }
+details.inline-fold { margin-top: 10px; }
+details.inline-fold > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
+.grid2.flat { gap: 20px; }
+.notbad { border-left: 3px solid var(--neutral); padding: 8px 10px; background: var(--page); }

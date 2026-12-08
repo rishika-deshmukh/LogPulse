@@ -151,6 +151,7 @@ async function loadDataset(name) {
     : [el("li", { class: "muted", text: "Not available for this report (made before this feature). Re-run or re-upload." })]));
   if (win) { renderCharts(win); readCharts(win); } else { $("volRead").textContent = ""; $("errRead").textContent = ""; }
   renderValidation(name);
+  state.anoms = anoms;
   renderAnomalies(name, anoms);
   renderRisks(name);
   renderWarnings(name);
@@ -182,20 +183,103 @@ function renderTiles(prof, win, anoms) {
 }
 
 // ------------------------------------------------------------------ charts
-function baseOptions(yTitle, w) {
+const unitText = (s) => (s >= 86400 && s % 86400 === 0 ? `${s / 86400} d` : s >= 3600 && s % 3600 === 0 ? `${s / 3600} h` : s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+
+// Display-only view of the window series: group windows into ~MAX_PTS buckets (no more spiky band),
+// and squeeze long stretches with no logs at all into a narrow "no logs" gap (no more half-empty chart).
+function chartView(w) {
+  const MAX_PTS = 240, step = w.window_s * 1000, n = w.t.length;
+  const span = w.t[n - 1] - w.t[0] + step;
+  const k = Math.max(1, Math.ceil(span / step / MAX_PTS));
+  const bstep = k * step;
+  const buckets = new Map();
+  w.t.forEach((t, i) => {
+    const b = w.t[0] + Math.floor((t - w.t[0]) / bstep) * bstep;
+    let o = buckets.get(b);
+    if (!o) buckets.set(b, (o = { t: b, vals: [], idx: [], errs: 0, n: 0, real: 0, benign: 0 }));
+    o.idx.push(i); o.vals.push(w.log_count[i]); o.errs += w.error_count[i]; o.n += 1;
+    if (w.classification[i] === "REAL_ANOMALY") o.real += 1;
+    else if (w.classification[i] === "BENIGN_TRAFFIC_SPIKE") o.benign += 1;
+  });
+  let bs = [...buckets.values()].sort((a, b) => a.t - b.t);
+  // a nearly empty bucket at the edge of a stretch of logs (first/last partial minutes) is merged into its neighbour,
+  // so the line does not plunge to zero just because a file started or ended mid-bucket
+  if (k > 1) {
+    const merged = [];
+    bs.forEach((b, i) => {
+      const prev = merged[merged.length - 1], next = bs[i + 1];
+      const near = (a, c) => a && c && Math.abs(c.t - a.t) <= bstep;
+      if (b.n < k / 3 && near(prev, b)) Object.assign(prev, { idx: prev.idx.concat(b.idx), vals: prev.vals.concat(b.vals), errs: prev.errs + b.errs, n: prev.n + b.n, real: prev.real + b.real, benign: prev.benign + b.benign });
+      else if (b.n < k / 3 && near(b, next)) Object.assign(next, { t: b.t, idx: b.idx.concat(next.idx), vals: b.vals.concat(next.vals), errs: b.errs + next.errs, n: b.n + next.n, real: b.real + next.real, benign: b.benign + next.benign });
+      else merged.push(b);
+    });
+    bs = merged;
+  }
+  // typical (median) lines per window in the bucket: one partial minute cannot drag the point down
+  bs.forEach((b) => { const s = [...b.vals].sort((x, y) => x - y); b.typ = s.length > 2 ? s[Math.floor(s.length / 2)] : Math.max(...s); });
+  // a gap is a run of empty time longer than max(4 buckets, 3% of the span); it is drawn GAP_W wide
+  const gapMin = Math.max(4 * bstep, 0.03 * span), GAP_W = Math.max(2 * bstep, 0.025 * span);
+  const segs = [{ t0: bs[0].t, x0: 0 }];
+  let x = 0;
+  bs.forEach((b, i) => {
+    if (i) {
+      const d = b.t - bs[i - 1].t;
+      if (d > gapMin) { x += bstep + GAP_W; segs.push({ t0: b.t, x0: x, gapFrom: bs[i - 1].t + bstep }); }
+      else x += d;
+    }
+    b.x = x;
+  });
+  const xmax = x + bstep;
+  const toT = (cx) => { let s = segs[0]; for (const g of segs) if (cx >= g.x0 - GAP_W) s = g; return s.t0 + (cx - s.x0); };
+  const segEnd = (j) => (j + 1 < segs.length ? segs[j + 1].x0 - GAP_W - bstep : xmax - bstep);
+  // ticks: start of every segment, plus evenly spaced ticks inside long segments
+  const ticks = [];
+  const every = xmax / 7;
+  segs.forEach((g, j) => {
+    const end = segEnd(j);
+    ticks.push(g.x0);
+    for (let v = g.x0 + every; v < end - every / 3; v += every) ticks.push(v);
+  });
+  return { bs, segs, bstep, k, xmax, toT, ticks, GAP_W, span };
+}
+
+// draws a hatched "no logs" band over every squeezed gap
+const gapPlugin = {
+  id: "lpGaps",
+  beforeDatasetsDraw(chart, _a, opts) {
+    const v = opts.view; if (!v) return;
+    const { ctx, chartArea: a, scales: { x } } = chart;
+    ctx.save();
+    v.segs.slice(1).forEach((g) => {
+      const l = x.getPixelForValue(g.x0 - v.GAP_W + v.bstep * 0.5), r = x.getPixelForValue(g.x0 - v.bstep * 0.5);
+      ctx.fillStyle = opts.fill; ctx.fillRect(l, a.top, r - l, a.bottom - a.top);
+      ctx.fillStyle = opts.ink; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "center";
+      ctx.save(); ctx.translate((l + r) / 2, a.top + 8); ctx.rotate(Math.PI / 2); ctx.textAlign = "left";
+      const h = (g.t0 - g.gapFrom) / 3600e3;
+      ctx.fillText(`no logs (${h >= 48 ? Math.round(h / 24) + " days" : Math.round(h) + " h"})`, 0, 4); ctx.restore();
+    });
+    ctx.restore();
+  },
+};
+
+function baseOptions(yTitle, v) {
   const grid = css("--grid"), ink = css("--text-secondary");
+  const short = v.span < 4 * 86400e3;
   return {
     animation: false, responsive: true, maintainAspectRatio: false, parsing: false, normalized: true,
     interaction: { mode: "nearest", axis: "x", intersect: false },
     plugins: {
-      decimation: { enabled: true, algorithm: "min-max" },
+      lpGaps: { view: v, fill: css("--grid"), ink },
       legend: { labels: { color: ink, usePointStyle: true, boxWidth: 8 } },
-      tooltip: { callbacks: { title: (it) => it.length ? fmtTime(it[0].parsed.x) + " UTC" : "",
-        label: (it) => `${it.dataset.label}: ${fmt(it.parsed.y)}` } },
+      tooltip: { callbacks: { title: (it) => it.length ? `${fmtTime(v.toT(it[0].parsed.x))} UTC` + (v.k > 1 ? ` (+${unitText(v.bstep / 1000)})` : "") : "",
+        label: (it) => (it.raw && it.raw.lab) || `${it.dataset.label}: ${fmt(it.parsed.y)}` } },
     },
     scales: {
-      x: { type: "linear", min: w.t[0], max: w.t[w.t.length - 1], grid: { color: grid }, ticks: { color: ink, maxTicksLimit: 8, callback: (v) => (w.t[w.t.length - 1] - w.t[0] < 4 * 86400e3 ? fmtTime(v).slice(5) : fmtTime(v).slice(0, 10)) } },
-      y: { beginAtZero: true, grid: { color: grid }, ticks: { color: ink }, title: { display: true, text: yTitle, color: ink } },
+      x: { type: "linear", min: 0, max: v.xmax, grid: { color: grid },
+        afterBuildTicks: (ax) => { ax.ticks = v.ticks.map((value) => ({ value })); },
+        ticks: { color: ink, autoSkip: true, maxRotation: 0, callback: (cx) => { const s = fmtTime(v.toT(cx)); return short ? s.slice(5, 16) : s.slice(0, 10); } } },
+      y: { beginAtZero: true, grid: { color: grid }, ticks: { color: ink }, title: { display: true, text: yTitle, color: ink },
+        afterFit: (ax) => { ax.width = 72; } }, // same width on both charts, so their time axes line up
     },
   };
 }
@@ -203,40 +287,128 @@ function baseOptions(yTitle, w) {
 function renderCharts(w) {
   if (typeof Chart === "undefined") { showError("Chart.js could not load (offline?). Tables below still work."); return; }
   for (const c of Object.values(state.charts)) c.destroy();
-  // windows with no logs are absent from the series: break the line there instead of drawing across the gap
-  const step = w.window_s * 1000;
-  const pts = (arr) => {
-    const out = [];
-    w.t.forEach((t, i) => {
-      if (i && t - w.t[i - 1] > step) out.push({ x: w.t[i - 1] + step, y: null });
-      out.push({ x: t, y: arr[i] });
-    });
-    return out;
-  };
-  const marks = (cls) => w.t.map((t, i) => ({ x: t, y: w.log_count[i], c: w.classification[i] })).filter((p) => p.c === cls);
-  $("volTitle").textContent = `Log volume over time (lines per ${w.window_s >= 3600 ? w.window_s / 3600 + " h" : w.window_s >= 60 ? w.window_s / 60 + " min" : w.window_s + " s"})`;
+  const v = chartView(w);
+  state.win = w; state.view = v;
+  const unit = unitText(w.window_s), per = unitText(v.bstep / 1000);
+  // average lines per window inside each bucket; break the line at squeezed gaps
+  const line = [];
+  v.bs.forEach((b, i) => {
+    if (i && v.segs.some((g) => g.t0 === b.t)) line.push({ x: b.x - v.GAP_W / 2, y: null });
+    line.push({ x: b.x, y: b.typ, lab: v.k > 1 ? `typical ${fmt(b.typ)} lines per ${unit} (range ${fmt(Math.min(...b.vals))}–${fmt(Math.max(...b.vals))})` : null });
+  });
+  const real = v.bs.filter((b) => b.real).map((b) => ({ x: b.x, y: b.typ, lab: `problem flagged: ${b.real} slot${b.real > 1 ? "s" : ""} of ${unit}` }));
+  const benign = v.bs.filter((b) => !b.real && b.benign).map((b) => ({ x: b.x, y: b.typ, lab: `benign (traffic only): ${b.benign} slot${b.benign > 1 ? "s" : ""}` }));
+  $("volTitle").textContent = v.k > 1 ? `Log volume over time (typical lines per ${unit}, one point per ${per})` : `Log volume over time (lines per ${unit})`;
   state.charts.vol = new Chart($("volChart"), {
     type: "line",
     data: { datasets: [
-      { label: "log lines", data: pts(w.log_count), borderColor: css("--series-1"), borderWidth: 2, pointRadius: 0, tension: 0 },
-      { type: "scatter", label: "problem flagged", data: marks("REAL_ANOMALY"), pointStyle: "rectRot", pointRadius: 5, pointHoverRadius: 7,
+      { label: "log lines", data: line, borderColor: css("--series-1"), borderWidth: 2, pointRadius: 0, tension: 0.25, spanGaps: false },
+      { type: "scatter", label: "problem flagged", data: real, pointStyle: "rectRot", pointRadius: 6, pointHoverRadius: 8,
         backgroundColor: css("--critical"), borderColor: css("--surface-1"), borderWidth: 2 },
-      { type: "scatter", label: "benign (traffic only)", data: marks("BENIGN_TRAFFIC_SPIKE"), pointRadius: 4, pointHoverRadius: 6,
+      { type: "scatter", label: "benign (traffic only)", data: benign, pointRadius: 4, pointHoverRadius: 6,
         backgroundColor: css("--neutral"), borderColor: css("--surface-1"), borderWidth: 2 },
     ] },
-    options: baseOptions("lines", w),
+    options: { ...baseOptions(v.k > 1 ? `lines per ${unit}` : "lines", v), onClick: chartClick, onHover: pointerOnHover },
+    plugins: [gapPlugin],
   });
-  const eo = baseOptions("error lines", w);
+  const eo = baseOptions(`error lines per ${per}`, v);
   eo.plugins.legend.display = false;
+  eo.onClick = chartClick; eo.onHover = pointerOnHover;
   state.charts.err = new Chart($("errChart"), {
-    type: "line",
-    data: { datasets: [{ label: "error/fatal lines", data: pts(w.error_count), borderColor: css("--series-2"), borderWidth: 2, pointRadius: 0 }] },
+    type: "bar",
+    data: { datasets: [{ label: `error/fatal lines in ${per}`, data: v.bs.map((b) => ({ x: b.x, y: b.errs })),
+      backgroundColor: v.bs.map((b) => (b.real ? css("--critical") : css("--series-2"))),
+      barPercentage: 1, categoryPercentage: 1, minBarLength: 0 }] },
     options: eo,
+    plugins: [gapPlugin],
   });
-  // table view (accessibility / exact values): flagged windows only, to keep it readable
+  // table view (exact values): only slots the anomaly detector looked at closely; click a row for the why
   const rows = w.t.map((t, i) => ({ i, t })).filter(({ i }) => w.classification[i])
-    .map(({ i, t }) => ({ cells: [fmtTime(t), fmt(w.log_count[i]), fmt(w.error_count[i]), w.classification[i], fmt(w.score[i], 2)] }));
-  $("volTable").replaceChildren(table(["window (UTC)", "lines", "errors", "classification", "score"], rows, { numeric: ["lines", "errors", "score"] }));
+    .map(({ i, t }) => ({ i, cells: [fmtTime(t), fmt(w.log_count[i]), fmt(w.error_count[i]),
+      el("span", { class: `sev ${w.classification[i] === "REAL_ANOMALY" ? "HIGH" : "LOW"}`, text: CLASS_TEXT[w.classification[i]] || w.classification[i] }),
+      fmt(w.score[i], 2)] }));
+  $("volTable").replaceChildren(el("p", { class: "sub", text: "Click a row to see why it was flagged, or why it is not an error." }),
+    table(["window (UTC)", "lines", "errors", "verdict", "score"], rows, { numeric: ["lines", "errors", "score"], onclick: (r) => showWindowWhy(r.i) }));
+}
+
+const CLASS_TEXT = { REAL_ANOMALY: "problem (alerted)", BENIGN_TRAFFIC_SPIKE: "busy only, not an error" };
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+
+function pointerOnHover(evt, els) { evt.native.target.style.cursor = "pointer"; }
+
+// click on either chart: find the bucket under the mouse and explain its most important slot
+function chartClick(evt, _els, chart) {
+  const v = state.view, w = state.win;
+  if (!v || !w) return;
+  const cx = chart.scales.x.getValueForPixel(evt.x);
+  let b = v.bs[0];
+  for (const x of v.bs) if (Math.abs(x.x - cx) < Math.abs(b.x - cx)) b = x;
+  const pick = b.idx.find((i) => w.classification[i] === "REAL_ANOMALY")
+    ?? b.idx.find((i) => w.classification[i] === "BENIGN_TRAFFIC_SPIKE")
+    ?? b.idx.reduce((m, i) => (w.error_count[i] > w.error_count[m] ? i : m), b.idx[0]);
+  showWindowWhy(pick, b);
+}
+
+// explain one time slot in the evidence panel: real problem -> full evidence; busy-only -> "not an error"; else normal
+function showWindowWhy(i, bucket = null) {
+  const w = state.win, name = state.ds, box = $("evidence");
+  if (!w) return;
+  const t = w.t[i], cls = w.classification[i];
+  const unit = unitText(w.window_s);
+  const mL = median(w.log_count), mE = median(w.error_count);
+  const slot = `${fmtTime(t)} UTC (${unit} slot)`;
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (cls === "REAL_ANOMALY") {
+    const pickA = (list) => {
+      const c = list.filter((a) => a.classification === "REAL_ANOMALY" && !a.entity_ids.length && Date.parse(a.window_start) === t);
+      return c.find((x) => x.detector === "hybrid") || c[0];
+    };
+    let a = pickA(state.anoms || []);
+    if (!a) {  // not among the top ones loaded: ask the API for this exact slot
+      const pick = state.pick = (state.pick || 0) + 1;
+      box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+      getJSON(`/api/datasets/${name}/anomalies?classification=REAL_ANOMALY&limit=50&window_start=${encodeURIComponent(new Date(t).toISOString().slice(0, 16))}`)
+        .then((list) => {
+          if (pick !== state.pick || state.ds !== name) return;
+          const found = pickA(list);
+          if (found) { showEvidence(name, found); return; }
+          // no stored record for this slot (only the top-scored ones are kept): explain the slot directly
+          return getJSON(`/api/datasets/${name}/explain_window?start_ms=${t}&window_s=${w.window_s}`).then((ex) => {
+            if (pick !== state.pick || state.ds !== name) return;
+            const why = el("div", { class: "why" });
+            renderWhy(why, ex);
+            const kids = [el("p", {}, el("strong", { text: `Problem · ${slot}` }), ` — ${fmt(w.log_count[i])} lines, ${fmt(w.error_count[i])} error lines`),
+              el("p", { class: "sub", text: "Flagged by the anomaly detector agent (lower-scored, so it is not in the Flagged problems list)." }), why];
+            const ex1 = ex.messages.map((m) => m.example).filter(Boolean);
+            if (ex1.length) {
+              const pre = el("pre");
+              ex1.forEach((e) => pre.append(el("span", { class: "ln" }, el("span", { class: "no", text: `${e.source_file.split(/[\\/]/).pop()}:${e.line_no}` }), e.raw)));
+              kids.push(el("h3", { text: "Example log lines" }), pre);
+            }
+            box.replaceChildren(...kids);
+          });
+        }).catch((e) => { if (pick === state.pick) box.replaceChildren(el("p", { class: "muted", text: e.message })); });
+      return;
+    }
+    showEvidence(name, a);
+    return;
+  }
+  state.pick = (state.pick || 0) + 1;
+  if (cls === "BENIGN_TRAFFIC_SPIKE") {
+    box.replaceChildren(el("div", { class: "notbad" },
+      el("p", {}, el("strong", { text: `Not an error · ${slot}` })),
+      el("p", { text: `Something about this slot looked unusual to the detectors: the amount of logging (${fmt(w.log_count[i])} lines, ` +
+        `${w.log_count[i] > mL ? "more than" : w.log_count[i] < mL ? "less than" : "about"} the usual ${fmt(mL)}) or the mix of messages. ` +
+        `But error lines were ${fmt(w.error_count[i])} (normal about ${fmt(mE)}) and warnings ${fmt(w.warn_count[i])}: nothing went wrong.` }),
+      el("p", { text: "The anomaly detector agent checks exactly this. If only the amount or mix of logging changes and errors, failures and security events do not rise, " +
+        "it labels the slot \"benign traffic spike\" (unusual, but not broken) and does not alert anyone." }),
+      el("p", { class: "sub", text: "It is shown on the chart in grey so you can see the detector looked at it and ruled it out. Typical reasons: a scheduled job, a backup, a burst of normal requests." })));
+    return;
+  }
+  const n = bucket ? bucket.idx.length : 1;
+  box.replaceChildren(el("p", {}, el("strong", { text: `Nothing flagged · ${slot}` })),
+    el("p", { text: `${fmt(w.log_count[i])} lines and ${fmt(w.error_count[i])} error lines, close to normal (about ${fmt(mL)} lines and ${fmt(mE)} errors per ${unit}). ` +
+      (n > 1 ? `None of the ${n} slots in this point was flagged.` : "") }));
 }
 
 // ------------------------------------------------------------------ tables
@@ -252,7 +424,53 @@ function renderValidation(name) {
   if (ent.length) parts.push(table(["method (per item)", "precision", "recall", "F1", "found", "false alarms", "missed", "items tested"],
     ent.map((x) => ({ d: x, cells: [DETECTOR_NAMES[x.detector] || x.detector, fmt(x.precision, 2), fmt(x.recall, 2), fmt(x.f1, 2), x.tp, x.fp, x.fn, x.windows_evaluated] })),
     { numeric: ["precision", "recall", "F1", "found", "false alarms", "missed", "items tested"], highlight: (r) => r.d.detector === "hybrid" }));
-  $("valTable").replaceChildren(...parts);
+  $("valTable").replaceChildren(accuracyReading(win, ent), ...parts, accuracyGlossary(win.length > 0, ent.length > 0));
+}
+
+// plain-English reading of the accuracy tables, built only from the numbers in them
+function accuracyReading(win, ent) {
+  const pct = (v) => `${Math.round(100 * v)}%`;
+  const lines = [];
+  const h = win.find((x) => x.detector === "hybrid"), base = win.find((x) => x.detector === "static_threshold");
+  if (h) {
+    lines.push(`In the test period there were ${fmt(h.incidents_total)} real incidents (marked in the dataset's own labels). `
+      + `LogPulse raised an alarm during ${fmt(h.incidents_detected)} of them. When it raised an alarm, it was a real problem ${pct(h.precision)} of the time, `
+      + `and it gave about ${Number(h.false_alarms_per_day).toFixed(1)} false alarms per day.`);
+    if (base) lines.push(`For comparison, the usual approach of "alert when error lines go above a fixed number" caught only ${fmt(base.incidents_detected)} of ${fmt(base.incidents_total)}. `
+      + `Its overall score (F1) is ${fmt(base.f1, 2)} against ${fmt(h.f1, 2)} for LogPulse` + (base.f1 > 0 ? `, about ${Math.round(h.f1 / base.f1)}x better.` : "."));
+    const lead = h.median_lead_time_min;
+    if (lead != null) lines.push(lead < 0
+      ? `Timing: it usually fires about ${(-lead).toFixed(1)} min after an incident has started, so it is a fast detector, not a forecast.`
+      : `Timing: it usually fires about ${Number(lead).toFixed(1)} min before an incident starts.`);
+    if (h.early_warnings_expected_by_chance != null) lines.push(h.incidents_warned_early > 1.2 * h.early_warnings_expected_by_chance
+      ? `It warned before ${fmt(h.incidents_warned_early)} incidents started, more than the ${fmt(h.early_warnings_expected_by_chance)} that random alarms would get, so it shows some early-warning value.`
+      : `It warned before ${fmt(h.incidents_warned_early)} incidents started, but random alarms at the same rate would get about ${fmt(h.early_warnings_expected_by_chance)}. So those early warnings are luck, and we do not claim it predicts.`);
+  }
+  const e = ent.find((x) => x.detector === "hybrid");
+  if (e) {
+    lines.push(`Per item: it checked ${fmt(e.windows_evaluated)} items (for example virtual machines). Of the ${fmt(e.tp + e.fn)} known faulty ones it found ${fmt(e.tp)} and missed ${fmt(e.fn)}; `
+      + `it also flagged ${fmt(e.fp)} healthy item${e.fp === 1 ? "" : "s"} by mistake. So ${pct(e.precision)} of its flags were right, and it found ${pct(e.recall)} of the faulty items.`);
+    if (e.tp + e.fn < 20) lines.push(`Only ${fmt(e.tp + e.fn)} faulty items are labelled here, so treat this as a small check, not a final score.`);
+  }
+  return el("div", { class: "read" }, el("strong", { text: "What this means: " }), ...lines.map((t) => el("p", { text: t })));
+}
+
+function accuracyGlossary(hasWin, hasEnt) {
+  const items = [
+    ["precision", "of all the alarms it raised, the share that were real problems (higher = fewer false alarms)."],
+    ["recall", "of all the real problems, the share it caught (higher = fewer misses)."],
+    ["F1", "one score that balances precision and recall, from 0 (useless) to 1 (perfect)."],
+  ];
+  if (hasWin) items.push(
+    ["false alarms/day", "how many times a day it would wake someone up for nothing."],
+    ["incidents caught", "real incidents during which it raised at least one alarm."],
+    ["early warnings", "incidents where the alarm came before the incident started."],
+    ["expected by chance", "early warnings that random alarms, fired just as often, would also get. If early warnings are not clearly above this, it is not predicting."],
+    ["median lead min", "typical minutes between alarm and incident start. Negative = the alarm came after the start."]);
+  if (hasEnt) items.push(["found / false alarms / missed", "faulty items it caught, healthy items it wrongly flagged, faulty items it missed."]);
+  items.push(["highlighted row", "LogPulse, which combines all the single methods listed above it."]);
+  return el("details", { class: "muted" }, el("summary", { text: "How to read these columns" }),
+    el("ul", {}, ...items.map(([k, v]) => el("li", {}, el("strong", { text: `${k}: ` }), v))));
 }
 
 function renderAnomalies(name, anoms) {
@@ -458,12 +676,49 @@ function renderIncidents(name) {
   if (rec.length) note.push("Recurring order: " + rec.map((e) => `${e.source} → ${e.target} (${e.incidents}×)`).join(", ") + ".");
   $("rcaNote").textContent = note.join(" ");
   const ge = ((state.insights.correlation_graph || {})[name] || []).slice(0, 16);
-  drawGraph($("rcaGraph"), ge, { label: (e) => `${e.incidents}×` });
+  if (ge.length) drawGraph($("rcaGraph"), ge, { label: (e) => `${e.incidents}×` });
+  else $("rcaGraph").replaceChildren(el("p", { class: "muted", text: "Nothing to draw: no part of the system was regularly followed by another one across incidents." }));
+  $("rcaHead").replaceChildren(...rcaHeadline(incs, px, rec));
   if (!incs.length) { $("incTable").replaceChildren(el("p", { class: "muted", text: "No incidents." })); return; }
   $("incTable").replaceChildren(table(["start (UTC)", "periods", "parts involved", "likely origin", "confidence"],
     incs.map((i) => ({ i, cells: [ts16(i.start), fmt(i.windows), fmt(i.involved.length), i.hypotheses[0]?.component || "—",
       el("span", { class: `sev ${CONF_CLASS[i.confidence]}`, text: i.confidence })] })),
     { numeric: ["periods", "parts involved"], onclick: (r) => showIncident(r.i) }));
+}
+
+// plain-English summary of what the correlator agent found, always on screen
+function rcaHeadline(incs, px, rec) {
+  if (!incs.length && px.incidents === undefined)
+    return [el("p", { text: "No incidents for this log (nothing was flagged, or this report was made before the correlator existed)." })];
+  const out = [];
+  const total = px.incidents ?? incs.length, multi = px.multi_node_incidents ?? incs.filter((i) => i.involved.length > 1).length;
+  const c = px.confidence || {};
+  out.push(el("p", {}, el("strong", { text: "What the correlator found: " }),
+    `${fmt(total)} incidents; ${fmt(multi)} of them involved more than one part of the system.`
+    + (c.strong !== undefined ? ` Confidence of the root-cause call: ${fmt(c.strong)} strong, ${fmt(c.moderate)} moderate, ${fmt(c.weak)} weak.` : "")));
+  const best = incs.find((i) => i.confidence === "strong" && i.involved.length > 1 && i.edges.length)
+    || incs.find((i) => i.involved.length > 1 && i.edges.length);
+  if (best) {
+    const top = best.hypotheses[0]?.component, e = best.edges.find((x) => x.source === top) || best.edges[0];
+    out.push(el("p", {}, el("strong", { text: "Clearest case: " }),
+      `${ts16(best.start)} UTC. Trouble started in ${top}` + (e ? `, and ${e.target} followed ${fmt(e.lag_seconds, 3)} s later` : "")
+      + `. Likely origin: ${top} (${best.confidence} confidence). Click it in the list below for the reasoning.`));
+  }
+  if (!best && multi && incs.length) {
+    const kind = incs[0].node_kind === "entity" ? "separate sources (for example IP addresses or machines)" : "parts";
+    out.push(el("p", {}, el("strong", { text: "Why no clear origin: " }),
+      `these incidents involve several ${kind} in trouble at the same moment, with no one clearly starting before the others. `
+      + "So the correlator cannot say which one started it, and it marks every call as weak instead of guessing."));
+  }
+  if (rec.length) out.push(el("p", {}, el("strong", { text: "Pattern that repeats: " }),
+    rec.map((e) => `${e.source} → ${e.target} in ${e.incidents} incidents` + (e.consistency ? ` (${Math.round(e.consistency * 100)}% in that order)` : "")).join("; ") + "."));
+  if (!multi && incs.length) {
+    const parts = [...new Set(incs.map((i) => i.hypotheses[0]?.component).filter(Boolean))].slice(0, 3);
+    out.push(el("p", {}, el("strong", { text: "Why there is no cause chain here: " }),
+      `every incident in this log involves only one part (${parts.join(", ")}), so there is nothing that "started first and was followed by others". `
+      + "The origin is simply that part, and the confidence is weak by design."));
+  }
+  return out;
 }
 
 function showIncident(inc) {
@@ -532,6 +787,11 @@ $("upForm").addEventListener("submit", async (ev) => {
     pollJob(j.id);
   } catch (e) { showError(e.message); }
 });
+
+// charts inside a folded section were drawn at zero size: redraw them when the section opens
+document.querySelectorAll("details").forEach((d) => d.addEventListener("toggle", () => {
+  if (d.open) Object.values(state.charts).forEach((c) => c && c.resize());
+}));
 
 $("runSel").addEventListener("change", (e) => loadRun(e.target.value));
 $("dsSel").addEventListener("change", (e) => loadDataset(e.target.value));

@@ -24,14 +24,17 @@
 
   <section class="tiles" id="tiles"></section>
 
+  <!-- ===== always visible: what is going on, where, why, what to do ===== -->
   <section class="card">
-    <h2>Summary</h2>
+    <h2>Summary <span class="agent">reporter agent</span></h2>
     <p id="narrative" class="narrative" hidden></p>
     <p id="narrNote" class="sub" hidden>Written by AI from the figures below; every number, date and name in it was checked against them.</p>
     <h3 class="sec" id="tkTitle">What we understand from this log</h3>
     <ul id="takeaways" class="verdicts takeaways"></ul>
-    <h3 class="sec">How far the results can be trusted</h3>
-    <ul id="verdicts" class="verdicts"></ul>
+    <details class="inline-fold">
+      <summary>How far the results can be trusted</summary>
+      <ul id="verdicts" class="verdicts"></ul>
+    </details>
   </section>
 
   <section class="card">
@@ -39,104 +42,119 @@
       <h2 id="volTitle">Log volume over time</h2>
       <button class="link" data-table="volTable">Show table</button>
     </div>
-    <p class="sub">Each point is one time slot. Red diamonds = problem flagged; grey circles = only the volume changed, no rise in errors, failures or security events (not alerted).</p>
+    <p class="sub">Red diamonds = problem flagged by the anomaly detector agent; grey circles = only the volume changed, not an error (not alerted). <strong>Click any point to see why.</strong></p>
     <p id="volRead" class="read"></p>
     <div class="chart-wrap"><canvas id="volChart" aria-label="Log volume per window with anomaly markers" role="img"></canvas></div>
     <div id="volTable" class="table-view" hidden></div>
   </section>
 
-  <section class="card">
-    <h2>Error lines over time</h2>
-    <p class="sub">Same time axis. Raw error counts are noisy (on BGL they over-count real alerts about 2.8x), which is why a fixed error threshold performs badly.</p>
-    <p id="errRead" class="read"></p>
-    <div class="chart-wrap small"><canvas id="errChart" aria-label="Error lines per window" role="img"></canvas></div>
-  </section>
-
-  <section class="card">
-    <h2>How accurate is it?</h2>
-    <p class="sub">Tested only on data the detector never learned from. "Expected by chance" = early warnings that random alarms at the same rate would also get.</p>
-    <div id="valTable"></div>
-  </section>
-
   <section class="grid2">
     <div class="card">
-      <h2>What should we do?</h2>
-      <p class="sub">Fixed playbook steps, picked because this log's own lines match each playbook. The percentage is how much of the trouble the playbook explains (x how sure the root cause is), not a promise it will fix it.</p>
-      <div id="recs"></div>
+      <h2>Flagged problems <span class="agent">anomaly detector agent</span></h2>
+      <p class="sub">Only real problems are listed here. Click a row to see what happened, why, and the exact log lines.</p>
+      <div id="anomTable" class="scroll"></div>
     </div>
     <div class="card">
-      <h2>Ask LogPulse</h2>
-      <p class="sub">Answers only from this report and the parsed log (read-only). Try: "why did it fail?", "what should we do?", "can it predict failures?", "which nodes are worst?", or search with quotes: "link has been severed".</p>
-      <form id="askForm" class="ask"><input id="askQ" type="text" maxlength="500" placeholder="Ask a question about this log" required><button type="submit">Ask</button></form>
-      <div id="askOut" class="evidence"></div>
+      <h2>Why? (evidence)</h2>
+      <div id="evidence" class="evidence"><p class="muted">Select an anomaly.</p></div>
     </div>
   </section>
 
   <section class="card">
-    <h2>Can it predict? (will an incident start in the next 60 minutes)</h2>
-    <p class="sub">Trained on the first 60% of the log and tested on the rest, which it never saw. An alarm is raised when risk is in the top ~6 time slots a day of the previous week. "By chance" = the same alarms moved to random times.</p>
+    <h2>Root cause <span class="agent">correlator agent</span></h2>
+    <p class="sub">The correlator groups back-to-back flagged periods into incidents and works out which part of the system had trouble first and was followed by the others. Ordering in time is not proof of cause, so every call comes with a confidence and a skeptic note.</p>
+    <div id="rcaHead" class="read"></div>
+    <div class="grid2 flat">
+      <div>
+        <h3 class="sec">Incidents (click one)</h3>
+        <div id="incTable" class="scroll"></div>
+      </div>
+      <div>
+        <h3 class="sec">Why this origin?</h3>
+        <div id="incDetail" class="evidence"><p class="muted">Select an incident.</p></div>
+      </div>
+    </div>
+    <details class="inline-fold" id="rcaFold">
+      <summary>Pattern across all incidents (graph) and sanity check</summary>
+      <p id="rcaNote" class="sub"></p>
+      <div id="rcaGraph" class="graph"></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>What should we do? <span class="agent">advisor agent</span></h2>
+    <p class="sub">Fixed playbook steps, picked because this log's own lines match each playbook. The percentage is how much of the trouble the playbook explains (x how sure the root cause is), not a promise it will fix it.</p>
+    <div id="recs"></div>
+  </section>
+
+  <!-- ===== more detail: opens on click ===== -->
+  <h2 class="more-title">More detail <span class="muted">(click to open)</span></h2>
+
+  <details class="card fold">
+    <summary><h2>Error lines over time</h2></summary>
+    <p class="sub">Same time axis. Raw error counts are noisy (on BGL they over-count real alerts about 2.8x), which is why a fixed error threshold performs badly. Click a bar to see why.</p>
+    <p id="errRead" class="read"></p>
+    <div class="chart-wrap small"><canvas id="errChart" aria-label="Error lines per window" role="img"></canvas></div>
+  </details>
+
+  <details class="card fold">
+    <summary><h2>How accurate is it?</h2></summary>
+    <p class="sub">Tested only on data the detector never learned from. "Expected by chance" = early warnings that random alarms at the same rate would also get.</p>
+    <div id="valTable"></div>
+  </details>
+
+  <details class="card fold">
+    <summary><h2>Can it predict? <span class="agent">predictor agent</span></h2></summary>
+    <p class="sub">Will an incident start in the next 60 minutes? Trained on the first 60% of the log and tested on the rest, which it never saw. An alarm is raised when risk is in the top ~6 time slots a day of the previous week. "By chance" = the same alarms moved to random times.</p>
     <div id="predNow" class="tiles small"></div>
     <p id="predVerdict" class="read"></p>
     <div id="predTable"></div>
     <div class="chart-wrap small" id="riskWrap"><canvas id="riskChart" aria-label="Predicted risk over the test period with incident starts" role="img"></canvas></div>
     <p id="predNotes" class="sub"></p>
-  </section>
+  </details>
 
-  <section class="grid2">
-    <div class="card">
-      <h2>Flagged problems</h2>
-      <p class="sub">Click a row to see the exact log lines behind it.</p>
-      <div id="anomTable" class="scroll"></div>
-    </div>
-    <div class="card">
-      <h2>Evidence</h2>
-      <div id="evidence" class="evidence"><p class="muted">Select an anomaly.</p></div>
-    </div>
-  </section>
+  <details class="card fold">
+    <summary><h2>Ask LogPulse</h2></summary>
+    <p class="sub">Answers only from this report and the parsed log (read-only). Try: "why did it fail?", "what should we do?", "can it predict failures?", "which nodes are worst?", or search with quotes: "link has been severed".</p>
+    <form id="askForm" class="ask"><input id="askQ" type="text" maxlength="500" placeholder="Ask a question about this log" required><button type="submit">Ask</button></form>
+    <div id="askOut" class="evidence"></div>
+  </details>
 
-  <section class="grid2">
-    <div class="card">
-      <h2>Incidents &amp; likely origin</h2>
-      <p class="sub">Back-to-back flagged periods grouped into incidents. "Likely origin" = the part whose trouble started first and was followed by the others. Ordering in time is not proof of cause. Click a row for the reasoning.</p>
-      <p id="rcaNote" class="sub"></p>
-      <div id="rcaGraph" class="graph"></div>
-      <div id="incTable" class="scroll"></div>
+  <details class="card fold">
+    <summary><h2>Most involved sources &amp; early warnings</h2></summary>
+    <div class="grid2 flat">
+      <div>
+        <h3 class="sec">Most involved sources</h3>
+        <p class="sub">Ranked by how many flagged problems each source appears in. A ranking, not a probability.</p>
+        <div id="riskTable" class="scroll"></div>
+      </div>
+      <div>
+        <h3 class="sec">Early warnings</h3>
+        <div id="warnings"></div>
+      </div>
     </div>
-    <div class="card">
-      <h2>Why this origin?</h2>
-      <div id="incDetail" class="evidence"><p class="muted">Select an incident.</p></div>
-    </div>
-  </section>
+  </details>
 
-  <section class="grid2">
-    <div class="card">
-      <h2>Most involved sources</h2>
-      <p class="sub">Ranked by how many flagged problems each source appears in. A ranking, not a probability.</p>
-      <div id="riskTable" class="scroll"></div>
+  <details class="card fold">
+    <summary><h2>Analyse your own logs &amp; processing steps</h2></summary>
+    <div class="grid2 flat">
+      <div>
+        <h3 class="sec">Upload</h3>
+        <form id="upForm">
+          <input type="file" id="upFile" name="file" accept=".log,.txt,.csv,.jsonl,.json,.gz" required>
+          <label class="inline"><input type="checkbox" id="upNoLlm"> no LLM</label>
+          <button type="submit">Upload &amp; analyse</button>
+        </form>
+        <p class="sub">.log / .csv / .jsonl (gz ok). Streamed to disk, parsed in chunks; results open as a separate report.</p>
+        <div id="jobs"></div>
+      </div>
+      <div>
+        <h3 class="sec">Processing steps (agents, in order)</h3>
+        <div id="trace"></div>
+        <p><a href="/api/checkpoint" id="cpLink" target="_blank">DAY1_CHECKPOINT.md</a> · <a href="/docs" target="_blank">API docs</a></p>
+      </div>
     </div>
-    <div class="card">
-      <h2>Early warnings</h2>
-      <div id="warnings"></div>
-    </div>
-  </section>
-
-  <section class="grid2">
-    <div class="card">
-      <h2>Analyse your own logs</h2>
-      <form id="upForm">
-        <input type="file" id="upFile" name="file" accept=".log,.txt,.csv,.jsonl,.json,.gz" required>
-        <label class="inline"><input type="checkbox" id="upNoLlm"> no LLM</label>
-        <button type="submit">Upload &amp; analyse</button>
-      </form>
-      <p class="sub">.log / .csv / .jsonl (gz ok). Streamed to disk, parsed in chunks; results open as a separate report.</p>
-      <div id="jobs"></div>
-    </div>
-    <div class="card">
-      <h2>Processing steps</h2>
-      <div id="trace"></div>
-      <p><a href="/api/checkpoint" id="cpLink" target="_blank">DAY1_CHECKPOINT.md</a> · <a href="/docs" target="_blank">API docs</a></p>
-    </div>
-  </section>
+  </details>
 </main>
 <div id="tip" class="tip" hidden></div>
 </div>

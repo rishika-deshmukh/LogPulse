@@ -157,13 +157,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "level": df["risk_level"].tolist(), "onsets": [o for o in onsets if o >= t0 * 1000]}
 
     @app.get("/api/datasets/{name}/anomalies")
-    def anomalies(name: str, classification: str | None = None, limit: int = Query(200, le=2000)):
+    def anomalies(name: str, classification: str | None = None, limit: int = Query(200, le=2000),
+                  window_start: str | None = None):
         p = ds_dir(name) / "anomalies.json"
         if not p.exists():
             raise HTTPException(404, "no anomalies yet")
         items = json.loads(p.read_text())
         if classification:
             items = [a for a in items if a["classification"] == classification]
+        if window_start:  # one time slot, e.g. "2005-06-03T23:10" (dashboard: click on a chart point)
+            items = [a for a in items if a["window_start"].startswith(window_start[:16])]
         items.sort(key=lambda a: -a["score"])
         return items[:limit]
 
@@ -200,6 +203,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r = narrate(LLMClient(s), EXPLAIN_TASK, llm_facts(ex), 90, banned=BANNED_JARGON)
             ex["narrative"], ex["llm_provider"] = r.text, r.provider
         return ex
+
+    @app.get("/api/datasets/{name}/explain_window")
+    def explain_window(name: str, start_ms: int, window_s: float = Query(..., gt=0)):
+        """Same explanation for any time slot (used when a flagged slot has no stored anomaly record:
+        only the top-scored records are kept, e.g. 500 of BGL's 958 flagged slots). Deterministic, no LLM."""
+        from datetime import datetime, timezone
+
+        from ..explain import explain_anomaly
+
+        st = datetime.fromtimestamp(start_ms / 1000, tz=timezone.utc)
+        en = datetime.fromtimestamp(start_ms / 1000 + window_s, tz=timezone.utc)
+        iso = lambda x: x.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        return explain_anomaly(ds_dir(name), {"anomaly_id": f"{name}-slot-{start_ms}", "window_start": iso(st),
+                                              "window_end": iso(en), "entity_ids": [], "signals": []})
 
     @app.post("/api/ask")
     def ask(req: AskRequest):
@@ -265,6 +282,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if jid not in jobs:
             raise HTTPException(404, "unknown job")
         return jobs[jid]
+
+    @app.middleware("http")
+    async def revalidate_dashboard(request, call_next):
+        # the browser must re-check the dashboard files, so a changed dashboard shows up on a normal reload
+        resp = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     @app.get("/")
     def index():
