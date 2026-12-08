@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agents.base import Agent, RunContext
+from .explain import takeaways
 from .llm import narrate
 from .models import AgentTrace, Anomaly, Day1Insights, DetectionScore, KeyEvent, Template
 
@@ -173,6 +174,8 @@ def build_insights(ctx: RunContext) -> Day1Insights:
         incidents=incidents,
         correlation_graph={k: v["graph"] for k, v in corr.items()},
         rca_scores={k: v["proxy"] for k, v in corr.items()},
+        takeaways={k: takeaways(ctx.ds_dirs[k], dets.get(k), corr.get(k, {}).get("graph")) for k in profiles
+                   if k in ctx.ds_dirs},
         trace=ctx.trace,
         summary="\n".join(summary_lines),
     )
@@ -193,6 +196,11 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     a("## Summary")
     for s in ins.summary.splitlines():
         a(f"- {s}")
+    for ds, tk in ins.takeaways.items():
+        a("")
+        a(f"**What we understand from {ds}:**")
+        for t in tk:
+            a(f"- {t}")
     if ins.narrative:
         a("")
         a(f"> {ins.narrative}")
@@ -365,9 +373,12 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
 
 
 REVIEWER_TASK = (
-    "Write a short summary for a reviewer who has never seen this tool and is reading the results page. "
-    "Plain English, no bullet points, no headings, no quotation marks. For each log write 2 or 3 sentences: what "
-    "kind of system it is and the period covered; the one or two most significant problems (when, and what rose); "
+    "Write a short summary for an engineer or reviewer who has never seen this tool and is reading the results page. "
+    "The reader must come away knowing what is going on in the system and why. Plain English, no bullet points, no "
+    "headings, no quotation marks. For each log write 3 or 4 sentences: what kind of system it is and the period "
+    "covered; what is going on and the most likely reason, using the 'what_we_understand' facts (their meanings and "
+    "likely causes; do not invent other causes); the one or two most significant problem periods (when, and what rose); "
+    "what an engineer should look at first; "
     "mention the overall activity totals in a short clause if they are notable; "
     "and, in your own words, how far the results can be trusted, based on the 'how_reliable' facts (do not quote "
     "them; if there is no labelled data, say the findings have not been checked against known incidents and never "
@@ -377,7 +388,7 @@ REVIEWER_TASK = (
 )
 BANNED_JARGON = ("template", "day 1", "pipeline", "z-score", "z=", "hybrid", "isolation forest", "isolation_forest",
                  "js divergence", "js_divergence", "dataset", "upload_", "anomaly score", "fact pack",
-                 "log-analytics run", "correctly classified", "non-issue", "reliability notes", '"')
+                 "log-analytics run", "correctly classified", "non-issue", "reliability notes", '"', "“", "”")
 
 
 def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
@@ -427,6 +438,7 @@ def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
                                 "restarts": ke.get("restart", 0)},
             "problem_periods_flagged": n_win, "faulty_items_flagged": n_ent,
             "busy_or_quiet_periods_not_alerted": n_benign,
+            "what_we_understand": ins.takeaways.get(p.dataset, []),
             "biggest_problems": incidents, "most_involved_sources": ents, "how_reliable": reliability,
         })
     return {"logs": out}
@@ -438,7 +450,7 @@ class ReporterAgent(Agent):
     def execute(self, ctx: RunContext, tr: AgentTrace) -> None:
         ins = build_insights(ctx)
         facts = reviewer_facts(ctx, ins)
-        res = narrate(ctx.llm, REVIEWER_TASK, facts, 70 * len(ins.datasets) + 30, banned=BANNED_JARGON)
+        res = narrate(ctx.llm, REVIEWER_TASK, facts, 100 * len(ins.datasets) + 30, banned=BANNED_JARGON)
         self.record_llm(tr, res)
         ins.narrative = res.text
         out = Path(ctx.output_dir)

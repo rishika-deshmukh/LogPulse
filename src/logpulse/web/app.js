@@ -93,15 +93,26 @@ function renderGlobal() {
     { numeric: ["seconds"] }));
 }
 
+function resetDetail() {
+  state.pick = (state.pick || 0) + 1;  // invalidates any evidence request still in flight
+  $("evidence").replaceChildren(el("p", { class: "muted", text: "Click a flagged problem to see its log lines and what they mean." }));
+  $("incDetail").replaceChildren(el("p", { class: "muted", text: "Select an incident." }));
+}
+
 async function loadDataset(name) {
   state.ds = name;
+  resetDetail();
   const ins = state.insights;
   const prof = ins.datasets.find((d) => d.dataset === name);
   let win = null, anoms = [];
   try { win = await getJSON(`/api/datasets/${name}/windows`); } catch (e) { showError(e.message); }
   try { anoms = await getJSON(`/api/datasets/${name}/anomalies?limit=2000`); } catch (e) { /* none */ }
   renderTiles(prof, win, anoms);
-  if (win) renderCharts(win);
+  const tk = (ins.takeaways || {})[name] || [];
+  $("tkTitle").textContent = `What we understand from ${niceName(prof)}`;
+  $("takeaways").replaceChildren(...(tk.length ? tk.map((t) => el("li", { text: t }))
+    : [el("li", { class: "muted", text: "Not available for this report (made before this feature). Re-run or re-upload." })]));
+  if (win) { renderCharts(win); readCharts(win); } else { $("volRead").textContent = ""; $("errRead").textContent = ""; }
   renderValidation(name);
   renderAnomalies(name, anoms);
   renderRisks(name);
@@ -215,9 +226,15 @@ function renderAnomalies(name, anoms) {
 
 async function showEvidence(name, a) {
   const box = $("evidence");
+  const pick = state.pick = (state.pick || 0) + 1;
+  const live = () => pick === state.pick && state.ds === name;
   box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
   const parts = [el("p", {}, el("strong", { text: `${a.severity[0] + a.severity.slice(1).toLowerCase()} · ${a.entity_ids.length ? a.entity_ids[0] : a.window_start.slice(0, 16).replace("T", " ") + " UTC"}` }), ` — ${describe(a)}`)];
-  if (a.narrative) parts.push(el("p", { class: "narrative", text: a.narrative }));
+  const why = el("div", { class: "why" });
+  parts.push(why);
+  let ex = null;
+  try { ex = await getJSON(`/api/datasets/${name}/explain?anomaly_id=${encodeURIComponent(a.anomaly_id)}&llm=false`); } catch (e) { /* older run */ }
+  if (ex) renderWhy(why, ex);
   for (const e of a.evidence) {
     try {
       const r = await getJSON(`/api/datasets/${name}/evidence?source_file=${encodeURIComponent(e.source_file)}&line_no=${e.line_no}&context=2`);
@@ -227,7 +244,30 @@ async function showEvidence(name, a) {
       parts.push(el("p", { class: "sub" }, el("code", { text: `${e.source_file}:${e.line_no}` }), ok ? "  ✓ matches stored line" : "  ✗ MISMATCH with stored line"), pre);
     } catch (err) { parts.push(el("p", { class: "muted", text: err.message })); }
   }
+  if (!live()) return;
+  parts.splice(2, 0, el("h3", { text: "The log lines" }));
   box.replaceChildren(...parts);
+  if (ex && !$("upNoLlm").checked) {  // AI paragraph arrives later; deterministic text is already on screen
+    try {
+      const ai = await getJSON(`/api/datasets/${name}/explain?anomaly_id=${encodeURIComponent(a.anomaly_id)}&llm=true`);
+      if (live() && ai.narrative) why.prepend(el("p", { class: "narrative", text: ai.narrative }),
+        el("p", { class: "sub", text: "Written by AI from the facts below; numbers checked." }));
+    } catch (e) { /* deterministic text stays */ }
+  }
+}
+
+function renderWhy(box, ex) {
+  const kids = [el("h3", { text: "What this means" }), el("p", {}, el("strong", { text: ex.headline }))];
+  if (ex.stood_out && ex.stood_out.length) kids.push(el("p", { class: "sub", text: "What stood out: " + ex.stood_out.join("; ") }));
+  if (ex.likely_cause) kids.push(el("p", {}, el("strong", { text: "Likely cause: " }), ex.likely_cause));
+  if (ex.what_to_check) kids.push(el("p", {}, el("strong", { text: "Check first: " }), ex.what_to_check));
+  if (ex.messages.length) {
+    kids.push(table(["message", "lines", "vs normal", "what it means"],
+      ex.messages.map((m) => ({ cells: [el("span", { title: m.message, text: m.title }), fmt(m.count), m.vs_normal || "—", m.meaning] })),
+      { numeric: ["lines"] }));
+  }
+  kids.push(el("p", { class: "sub", text: ex.caveat }));
+  box.replaceChildren(...kids);
 }
 
 function renderRisks(name) {
@@ -249,6 +289,34 @@ function renderWarnings(name) {
     (x.warning_ts || "").slice(0, 16).replace("T", " "), fmt(x.lead_time_minutes, 3),
     x.evidence.length ? `${x.evidence[0].source_file}:${x.evidence[0].line_no}` : "—"] })), { numeric: ["lead min"] }));
   $("warnings").replaceChildren(...kids);
+}
+
+// ------------------------------------------------------------------ "how to read this chart" (computed from the data shown)
+function readCharts(w) {
+  const n = w.t.length, step = w.window_s;
+  const unit = step >= 3600 ? `${step / 3600} h` : step >= 60 ? `${step / 60} min` : `${step} s`;
+  const argmax = (a) => a.reduce((b, v, i) => (v > a[b] ? i : b), 0);
+  const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)] || 0; };
+  const real = w.classification.map((c, i) => c === "REAL_ANOMALY" ? i : -1).filter((i) => i >= 0);
+  const benign = w.classification.filter((c) => c === "BENIGN_TRAFFIC_SPIKE").length;
+  const pv = argmax(w.log_count), mv = med(w.log_count);
+  let v = `What it shows: normally about ${fmt(mv)} lines per ${unit}. The busiest slot was ${fmtTime(w.t[pv])} UTC with ${fmt(w.log_count[pv])} lines`
+    + (mv ? ` (${Math.round(w.log_count[pv] / mv).toLocaleString()}x normal)` : "") + `. ${real.length} of ${fmt(n)} slots were flagged as real problems`;
+  if (real.length) {
+    const days = {};
+    real.forEach((i) => { const d = fmtTime(w.t[i]).slice(0, 10); days[d] = (days[d] || 0) + 1; });
+    const [d, c] = Object.entries(days).sort((a, b) => b[1] - a[1])[0];
+    v += `; the most on ${d} (${c})`;
+  }
+  v += benign ? `. ${benign} slots changed only in volume (grey) and were not alerted, because errors did not rise with them.` : ".";
+  $("volRead").textContent = v;
+  const pe = argmax(w.error_count), me = med(w.error_count);
+  const tot = w.error_count.reduce((a, b) => a + b, 0);
+  const inReal = real.reduce((a, i) => a + w.error_count[i], 0);
+  $("errRead").textContent = tot ? `What it shows: usually ${fmt(me)} error lines per ${unit}; the worst slot was ${fmtTime(w.t[pe])} UTC with ${fmt(w.error_count[pe])}. `
+    + `${Math.round(100 * inReal / tot)}% of all error lines fall inside the flagged slots`
+    + (inReal / tot < 0.5 ? ", so most errors are steady background noise, not incidents." : ", so the flagged slots capture most of the trouble.")
+    : "What it shows: no error lines in this log.";
 }
 
 // ------------------------------------------------------------------ incidents / root cause (M7)

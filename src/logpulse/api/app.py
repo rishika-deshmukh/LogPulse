@@ -155,6 +155,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r["cited"] = r["line_no"] == line_no
         return {"dataset": name, "source_file": source_file, "lines": rows}
 
+    @app.get("/api/datasets/{name}/explain")
+    def explain(name: str, anomaly_id: str, llm: bool = True):
+        """What a flagged problem means: messages that rose (vs normal), likely cause, first check.
+        Deterministic; optional grounded LLM paragraph on top (cached, PII-masked)."""
+        from ..explain import EXPLAIN_TASK, explain_anomaly, llm_facts
+        from ..llm import LLMClient, narrate
+        from ..reporter import BANNED_JARGON
+
+        d = ds_dir(name)
+        p = d / "anomalies.json"
+        a = next((x for x in json.loads(p.read_text()) if x["anomaly_id"] == anomaly_id), None) if p.exists() else None
+        if a is None:
+            raise HTTPException(404, "anomaly not found")
+        ex = explain_anomaly(d, a)
+        ex["narrative"] = None
+        if llm:
+            r = narrate(LLMClient(s), EXPLAIN_TASK, llm_facts(ex), 90, banned=BANNED_JARGON)
+            ex["narrative"], ex["llm_provider"] = r.text, r.provider
+        return ex
+
     @app.post("/api/run")
     def run(req: RunRequest):
         for d in req.datasets:

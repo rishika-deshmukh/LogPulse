@@ -28,6 +28,9 @@
     <h2>Summary</h2>
     <p id="narrative" class="narrative" hidden></p>
     <p id="narrNote" class="sub" hidden>Written by AI from the figures below; every number, date and name in it was checked against them.</p>
+    <h3 class="sec" id="tkTitle">What we understand from this log</h3>
+    <ul id="takeaways" class="verdicts takeaways"></ul>
+    <h3 class="sec">How far the results can be trusted</h3>
     <ul id="verdicts" class="verdicts"></ul>
   </section>
 
@@ -37,6 +40,7 @@
       <button class="link" data-table="volTable">Show table</button>
     </div>
     <p class="sub">Each point is one time slot. Red diamonds = problem flagged; grey circles = only the volume changed, no rise in errors, failures or security events (not alerted).</p>
+    <p id="volRead" class="read"></p>
     <div class="chart-wrap"><canvas id="volChart" aria-label="Log volume per window with anomaly markers" role="img"></canvas></div>
     <div id="volTable" class="table-view" hidden></div>
   </section>
@@ -44,6 +48,7 @@
   <section class="card">
     <h2>Error lines over time</h2>
     <p class="sub">Same time axis. Raw error counts are noisy (on BGL they over-count real alerts about 2.8x), which is why a fixed error threshold performs badly.</p>
+    <p id="errRead" class="read"></p>
     <div class="chart-wrap small"><canvas id="errChart" aria-label="Error lines per window" role="img"></canvas></div>
   </section>
 

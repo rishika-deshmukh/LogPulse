@@ -323,6 +323,7 @@ class Day1Insights(_Model):
     incidents: list[IncidentCorrelation] = Field(default_factory=list)          # M7
     correlation_graph: dict[str, list[CorrelationEdge]] = Field(default_factory=dict)  # dataset -> global edges
     rca_scores: dict[str, dict[str, Any]] = Field(default_factory=dict)        # dataset -> proxy checks
+    takeaways: dict[str, list[str]] = Field(default_factory=dict)              # dataset -> plain conclusions
     trace: list[AgentTrace] = Field(default_factory=list)
     summary: str = ""
     narrative: str | None = None
