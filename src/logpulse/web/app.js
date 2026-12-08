@@ -93,6 +93,43 @@ function renderGlobal() {
     { numeric: ["seconds"] }));
 }
 
+function renderRecs(box, recs, empty) {
+  if (!recs) { box.replaceChildren(el("p", { class: "muted", text: "Not available for this report (made before recommendations were added)." })); return; }
+  if (!recs.length) { box.replaceChildren(el("p", { class: "muted", text: empty })); return; }
+  box.replaceChildren(...recs.map((r) => {
+    const [title, rest] = [r.action.split(":")[0], r.action.slice(r.action.indexOf(":") + 1)];
+    const steps = rest.split(/\s*\d+\.\s+/).filter(Boolean);
+    const e = r.evidence[0];
+    return el("div", { class: "rec" },
+      el("div", { class: "hd" }, el("span", { text: title }), el("span", { class: "pct", text: `${Math.round(r.confidence * 100)}% · ${r.playbook_id}` })),
+      el("ol", {}, ...steps.map((st) => el("li", { text: st }))),
+      el("p", { class: "sub", text: r.expected_impact }),
+      e ? el("p", { class: "sub" }, "Matched line: ", el("code", { text: `${e.source_file.split(/[\\/]/).pop()}:${e.line_no}` }), ` ${e.raw.slice(0, 160)}`) : null);
+  }));
+}
+
+$("askForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const q = $("askQ").value.trim();
+  if (!q || !state.ds) return;
+  const out = $("askOut"), ds = state.ds;
+  out.replaceChildren(el("p", { class: "muted", text: "Thinking…" }));
+  try {
+    const r = await getJSON("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: q, dataset: ds, run: state.run || null, no_llm: $("upNoLlm").checked }) });
+    if (state.ds !== ds) return;
+    const kids = [el("p", { class: "narrative", text: r.answer }),
+      el("p", { class: "sub", text: (r.llm ? `Written by AI (${r.llm_provider}) from these facts only; numbers checked.` : "Built directly from the report (no AI).")
+        + ` Looked at: ${r.tools.join(", ")}.` })];
+    if (r.evidence.length) {
+      const pre = el("pre");
+      r.evidence.forEach((e) => pre.append(el("span", { class: "ln" }, el("span", { class: "no", text: `${e.source_file.split(/[\\/]/).pop()}:${e.line_no}` }), e.raw)));
+      kids.push(el("h3", { text: "Lines behind the answer" }), pre);
+    }
+    out.replaceChildren(...kids);
+  } catch (e) { out.replaceChildren(el("p", { class: "muted", text: e.message })); }
+});
+
 function resetDetail() {
   state.pick = (state.pick || 0) + 1;  // invalidates any evidence request still in flight
   $("evidence").replaceChildren(el("p", { class: "muted", text: "Click a flagged problem to see its log lines and what they mean." }));
@@ -119,6 +156,8 @@ async function loadDataset(name) {
   renderWarnings(name);
   renderIncidents(name);
   renderPrediction(name);
+  renderRecs($("recs"), (state.insights.recommendations || {})[name], "No playbook matches this log's trouble lines.");
+  $("askOut").replaceChildren();
 }
 
 // ------------------------------------------------------------------ tiles
@@ -406,6 +445,13 @@ function showIncident(inc) {
     const ul = el("ul", { class: "verdicts" });
     inc.edges.slice(0, 12).forEach((e) => ul.append(el("li", { text: `${e.source} → ${e.target}: ${fmt(e.lag_seconds, 3)} s later (${EDGE_NAMES[e.kind] || e.kind}${e.shared_entities ? `, ${e.shared_entities} shared` : ""})` })));
     parts.push(ul);
+  }
+  const adv = (state.insights.incident_advice || {})[inc.incident_id];
+  if (adv && adv.length) {
+    parts.push(el("h3", { text: "What to do" }));
+    const box = el("div");
+    renderRecs(box, adv, "");
+    parts.push(box);
   }
   parts.push(el("h3", { text: "Timeline (first trouble line of each part)" }));
   const pre = el("pre");

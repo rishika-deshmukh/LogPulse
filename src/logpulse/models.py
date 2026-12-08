@@ -326,6 +326,8 @@ class Day1Insights(_Model):
     takeaways: dict[str, list[str]] = Field(default_factory=dict)              # dataset -> plain conclusions
     predictions: list[Prediction] = Field(default_factory=list)                 # M8: NOW + test early warnings
     prediction_scores: dict[str, dict[str, Any]] = Field(default_factory=dict) # M8: dataset -> scores/verdict
+    recommendations: dict[str, list[Recommendation]] = Field(default_factory=dict)   # M9: dataset -> actions
+    incident_advice: dict[str, list[Recommendation]] = Field(default_factory=dict)   # M9: incident_id -> actions
     trace: list[AgentTrace] = Field(default_factory=list)
     summary: str = ""
     narrative: str | None = None

@@ -26,7 +26,7 @@ def day1(tmp_path_factory):
 
 def test_pipeline_runs_all_agents_ok(day1):
     ins, ctx, _ = day1
-    assert [t.agent for t in ctx.trace] == ["log_parser", "anomaly_detector", "correlator", "predictor", "reporter"]
+    assert [t.agent for t in ctx.trace] == ["log_parser", "anomaly_detector", "correlator", "predictor", "advisor", "reporter"]
     assert all(t.status == "ok" for t in ctx.trace)
     assert not any(t.llm_used for t in ctx.trace)
 
@@ -38,7 +38,7 @@ def test_outputs_written_and_valid(day1):
     assert {p.dataset for p in again.datasets} == {"bgl_sample", "openssh_2k", "spark_2k"}
     md = (out / "DAY1_CHECKPOINT.md").read_text(encoding="utf-8")
     for section in ("## Datasets", "## Anomalies", "## Validation", "## Early warnings", "## Entity risk",
-                    "## Root-cause analysis", "## Prediction", "## Agent trace", "## Day 1 checklist", "## Known limitations"):
+                    "## Root-cause analysis", "## Recommendations", "## Prediction", "## Agent trace", "## Day 1 checklist", "## Known limitations"):
         assert section in md
 
 

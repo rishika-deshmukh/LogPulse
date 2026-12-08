@@ -29,6 +29,13 @@ _RUN_ID = re.compile(r"^[0-9a-f]{12}$")
 _NAME = re.compile(r"^[a-z0-9_]+$")
 
 
+class AskRequest(BaseModel):
+    question: str
+    dataset: str
+    run: str | None = None
+    no_llm: bool = False
+
+
 class RunRequest(BaseModel):
     datasets: list[str] = ["openstack", "bgl"]
     no_llm: bool = False
@@ -193,6 +200,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             r = narrate(LLMClient(s), EXPLAIN_TASK, llm_facts(ex), 90, banned=BANNED_JARGON)
             ex["narrative"], ex["llm_provider"] = r.text, r.provider
         return ex
+
+    @app.post("/api/ask")
+    def ask(req: AskRequest):
+        """Read-only Q&A: route the question to fixed tools over the report + logs, then (optionally) let the LLM
+        phrase the answer from those facts only; the grounding validator rejects invented numbers/names."""
+        from ..advisor import ANSWER_TASK, fallback_answer, gather
+        from ..llm import LLMClient, narrate
+        from ..reporter import BANNED_JARGON
+
+        q = req.question.strip()
+        if not q or len(q) > 500:
+            raise HTTPException(400, "question must be 1-500 characters")
+        p = out_dir(req.run) / "day1_insights.json"
+        if not p.exists():
+            raise HTTPException(404, "no report for this run")
+        ins = json.loads(p.read_text(encoding="utf-8"))
+        g = gather(q, ins, req.dataset, ds_dir(req.dataset))
+        ans, provider, grounded = None, None, None
+        if not req.no_llm:
+            r = narrate(LLMClient(s), ANSWER_TASK, g["facts"], 120, banned=BANNED_JARGON)
+            ans, provider, grounded = r.text, r.provider, r.grounded
+        return {"answer": ans or fallback_answer(g), "llm": bool(ans), "llm_provider": provider if ans else None,
+                "grounded": grounded, "tools": g["tools"], "evidence": g["evidence"]}
 
     @app.post("/api/run")
     def run(req: RunRequest):

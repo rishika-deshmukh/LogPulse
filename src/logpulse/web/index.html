@@ -58,6 +58,20 @@
     <div id="valTable"></div>
   </section>
 
+  <section class="grid2">
+    <div class="card">
+      <h2>What should we do?</h2>
+      <p class="sub">Fixed playbook steps, picked because this log's own lines match each playbook. The percentage is how much of the trouble the playbook explains (x how sure the root cause is), not a promise it will fix it.</p>
+      <div id="recs"></div>
+    </div>
+    <div class="card">
+      <h2>Ask LogPulse</h2>
+      <p class="sub">Answers only from this report and the parsed log (read-only). Try: "why did it fail?", "what should we do?", "can it predict failures?", "which nodes are worst?", or search with quotes: "link has been severed".</p>
+      <form id="askForm" class="ask"><input id="askQ" type="text" maxlength="500" placeholder="Ask a question about this log" required><button type="submit">Ask</button></form>
+      <div id="askOut" class="evidence"></div>
+    </div>
+  </section>
+
   <section class="card">
     <h2>Can it predict? (will an incident start in the next 60 minutes)</h2>
     <p class="sub">Trained on the first 60% of the log and tested on the rest, which it never saw. An alarm is raised when risk is in the top ~6 time slots a day of the previous week. "By chance" = the same alarms moved to random times.</p>

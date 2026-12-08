@@ -291,3 +291,8 @@ def correlate(ds_dir: str | Path, res: DetectionResult, lookback_windows: int = 
         if r is not None:
             out.append(r)
     return out, global_graph(out), rca_proxy(out)
+
+
+def top_incidents(incs: list[IncidentCorrelation], n: int = 30) -> list[IncidentCorrelation]:
+    """Incidents shown in reports: ones with competing causes first, then by peak score."""
+    return sorted(incs, key=lambda i: (len(i.hypotheses) < 2, -i.peak_score))[:n]

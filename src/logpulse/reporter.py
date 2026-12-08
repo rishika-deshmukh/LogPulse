@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agents.base import Agent, RunContext
+from .correlator import top_incidents
 from .explain import takeaways
 from .llm import narrate
 from .models import AgentTrace, Anomaly, Day1Insights, DetectionScore, KeyEvent, Template
@@ -163,8 +164,8 @@ def build_insights(ctx: RunContext) -> Day1Insights:
     preds = ctx.state.get("predictions", {})
     for k, pr in preds.items():
         summary_lines.append(f"{names.get(k, k)}, can it predict? {pr.note}")
-    incidents = [i for v in corr.values()
-                 for i in sorted(v["incidents"], key=lambda i: (len(i.hypotheses) < 2, -i.peak_score))[:MAX_INCIDENTS_PER_DATASET]]
+    incidents = [i for v in corr.values() for i in top_incidents(v["incidents"], MAX_INCIDENTS_PER_DATASET)]
+    advice = ctx.state.get("advice", {})
     return Day1Insights(
         generated_at=datetime.now(timezone.utc),
         datasets=list(profiles.values()),
@@ -178,6 +179,8 @@ def build_insights(ctx: RunContext) -> Day1Insights:
         correlation_graph={k: v["graph"] for k, v in corr.items()},
         rca_scores={k: v["proxy"] for k, v in corr.items()},
         predictions=[x for pr in preds.values() for x in pr.predictions],
+        recommendations=advice.get("datasets", {}),
+        incident_advice=advice.get("incidents", {}),
         prediction_scores={k: {"status": pr.status, "verdict": pr.note, **pr.scores,
                                "top_features": pr.importance} for k, pr in preds.items()},
         takeaways={k: takeaways(ctx.ds_dirs[k], dets.get(k), corr.get(k, {}).get("graph")) for k in profiles
@@ -342,6 +345,19 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
             if e:
                 a(f"  - `{e.source_file}:{e.line_no}` `{_md_escape(e.raw, 140)}`")
     a("")
+    a("## Recommendations (advisor agent)")
+    a("")
+    a("Every action is a fixed playbook step, chosen because the log lines match the playbook's trigger messages. "
+      "Confidence = share of trouble lines the playbook explains x evidence weight (root-cause confidence). "
+      "No free-form LLM advice.")
+    for ds, recs in ins.recommendations.items():
+        a("")
+        a(f"**{ds}**")
+        for r in recs:
+            e = r.evidence[0] if r.evidence else None
+            a(f"- `{r.playbook_id}` ({r.confidence:.0%}) {_md_escape(r.action, 400)}")
+            a(f"  - Impact: {r.expected_impact} {r.rationale}" + (f" Evidence: `{e.source_file}:{e.line_no}`" if e else ""))
+    a("")
     a("## Prediction (prediction agent)")
     a("")
     a("Question: standing at the end of a time slot, will a new incident start within the next 60 minutes? "
@@ -410,7 +426,7 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     a("- Root-cause ranking cannot be scored: Loghub has no root-cause ground truth. The proxy above is only a sanity check.")
     a("- Correlation is by timing and shared entities; earlier is not proof of cause.")
     a("- Prediction is weak on BGL: incidents are hard to foresee from log counts an hour ahead; see the p-values.")
-    a("- Recommendations are M9.")
+    a("- Playbooks are generic first steps written for these log families; they are not tested against outcomes.")
     a("")
     return "\n".join(L)
 
@@ -483,6 +499,7 @@ def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
             "busy_or_quiet_periods_not_alerted": n_benign,
             "what_we_understand": ins.takeaways.get(p.dataset, []),
             "biggest_problems": incidents, "most_involved_sources": ents, "how_reliable": reliability,
+            "first_actions": [r.action.split(":")[0] for r in ins.recommendations.get(p.dataset, [])[:2]],
             "can_it_predict": (ctx.state["predictions"][p.dataset].note
                                if p.dataset in ctx.state.get("predictions", {}) else None),
         })
