@@ -88,3 +88,8 @@ h3.sec { font-size: 13px; margin: 14px 0 6px; color: var(--text-secondary); text
 .rec .pct { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ask { display: flex; gap: 8px; margin-bottom: 10px; }
 .ask input { flex: 1; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); color: var(--text-primary); }
+
+.graph svg { width: 100%; height: auto; display: block; margin: 4px 0 10px; }
+.graph text { font: 11px system-ui, sans-serif; fill: var(--text-primary); }
+.graph .edge-lbl { fill: var(--text-secondary); font-size: 10px; }
+.graph:empty { display: none; }

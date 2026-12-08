@@ -67,7 +67,10 @@ def human_time(d, with_year: bool = True) -> str:
 
 
 def _has_year(p) -> bool:
-    return p.log_format.value != "openssh"  # syslog-style stamps carry no year; ours is a placeholder
+    """Syslog-style stamps (OpenSSH, macOS, ...) carry no year; the parser then assumes 2000 (+ rollover)."""
+    if p.log_format.value == "openssh":
+        return False
+    return not (p.time_start is not None and p.time_start.year in (2000, 2001))
 
 
 def verdicts(scores: list[DetectionScore], names: dict[str, str] | None = None,
@@ -200,6 +203,7 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     a("")
     a(f"Generated {ins.generated_at:%Y-%m-%d %H:%M:%S} UTC. "
       f"LLM: {'enabled (' + ', '.join(llm.available()) + ')' if llm and llm.enabled else 'off (deterministic text only)'}. "
+      f"Agents run as a {'LangGraph state graph' if ctx.state.get('engine') == 'langgraph' else 'plain Python sequence'}. "
       "All numbers below are computed in Python from the downloaded data; LLM text (if any) passed the grounding validator.")
     a("")
     a("## Summary")

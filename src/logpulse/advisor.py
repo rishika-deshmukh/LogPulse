@@ -60,7 +60,7 @@ PLAYBOOKS: list[Playbook] = [
               "If not planned, treat the restarts as a crash and read the lines before them."),
              "Avoids paging on-call for planned work."),
     Playbook("PB-OS-PERIODIC", "Stabilise nova periodic/image-cache tasks",
-             ("os_image_cache", "os_periodic", "os_base_file"),
+             ("os_image_cache", "os_periodic"),
              ("Read the first traceback line of the failing periodic task.",
               "Check the image cache directory for missing or locked files.",
               "Upgrade/patch nova-compute if it is a known bug; restart nova-compute if the task is stuck."),
@@ -102,6 +102,7 @@ for _pb in PLAYBOOKS:
         _BY_KEY.setdefault(_k, []).append(_pb)
 
 CONF_WEIGHT = {"strong": 1.0, "moderate": 0.8, "weak": 0.6}
+MIN_LINES = {"log": 20, "incident": 5}  # below this there is too little evidence to recommend anything
 
 
 def _recommend(df: pd.DataFrame, weight: float, context: str, top: int = 3, total: int | None = None
@@ -114,8 +115,8 @@ def _recommend(df: pd.DataFrame, weight: float, context: str, top: int = 3, tota
     hits: dict[str, dict] = {}
     for r in df.itertuples(index=False):
         k = match(r.template or r.raw)
-        if not k:
-            continue
+        if not k or k.category == "normal":
+            continue  # routine messages (housekeeping, lifecycle) never trigger an action
         for pb in _BY_KEY.get(k.key, []):
             h = hits.setdefault(pb.id, {"pb": pb, "n": 0, "msgs": [], "ev": None})
             h["n"] += int(r.n)
@@ -143,6 +144,8 @@ def _recommend(df: pd.DataFrame, weight: float, context: str, top: int = 3, tota
 def advise_incident(ds_dir: str | Path, inc: IncidentCorrelation) -> list[Recommendation]:
     s, e = inc.start.timestamp(), inc.end.timestamp()
     df = breakdown(ds_dir, s, e, top=12)
+    if df.empty or int(df["n"].sum()) < MIN_LINES["incident"]:
+        return []
     total = sum(h.trouble_lines for h in inc.hypotheses) or None
     return _recommend(df, CONF_WEIGHT[inc.confidence], "in this incident",
                       total=max(total, int(df["n"].sum())) if total and not df.empty else None)
@@ -159,6 +162,8 @@ def advise_dataset(ds_dir: str | Path) -> list[Recommendation]:
         total = con.execute(f"SELECT count(*) FROM records WHERE {_TROUBLE_SQL}").fetchone()[0]
     finally:
         con.close()
+    if total < MIN_LINES["log"]:
+        return []
     return _recommend(df, 0.7, "in the whole log", top=4, total=total)
 
 

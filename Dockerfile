@@ -7,7 +7,7 @@ WORKDIR /app
 
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install -e ".[llm]"
+RUN pip install -e ".[llm,graph]"
 
 COPY scripts ./scripts
 COPY data/samples ./data/samples

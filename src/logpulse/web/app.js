@@ -415,6 +415,38 @@ const PART_NAMES = { precedence: "started first", reach: "others followed", evid
 const EDGE_NAMES = { temporal: "followed in time", observed: "followed + shared items", confirmed: "followed + labelled alerts", inferred: "recurring pattern" };
 const ts16 = (s) => (s || "").slice(0, 16).replace("T", " ");
 
+// Small SVG graph: nodes on a circle, arrows = "trouble in A was followed by trouble in B".
+const SVGNS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs = {}, text) { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; return e; }
+function drawGraph(box, edges, { highlight = null, label = (e) => "" } = {}) {
+  box.replaceChildren();
+  if (!edges.length) return;
+  const nodes = [...new Set(edges.flatMap((e) => [e.source, e.target]))].slice(0, 12);
+  const W = 520, H = 300, cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - 40;
+  const pos = Object.fromEntries(nodes.map((n, i) => [n, [cx + R * Math.cos(-Math.PI / 2 + 2 * Math.PI * i / nodes.length), cy + R * Math.sin(-Math.PI / 2 + 2 * Math.PI * i / nodes.length)]]));
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Which part's trouble was followed by which" });
+  const defs = svgEl("defs"), mk = svgEl("marker", { id: "arr", viewBox: "0 0 10 10", refX: "10", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" });
+  mk.append(svgEl("path", { d: "M0,0 L10,5 L0,10 z", fill: css("--text-secondary") })); defs.append(mk); svg.append(defs);
+  const KIND = { inferred: css("--critical"), confirmed: css("--serious"), observed: css("--series-1"), temporal: css("--neutral") };
+  const maxW = Math.max(...edges.map((e) => e.incidents || 1));
+  for (const e of edges) {
+    if (!(e.source in pos) || !(e.target in pos)) continue;
+    const [x1, y1] = pos[e.source], [x2, y2] = pos[e.target];
+    const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, r = 18;
+    const mx = (x1 + x2) / 2 - dy * 0.12, my = (y1 + y2) / 2 + dx * 0.12;  // curve so A->B and B->A don't overlap
+    svg.append(svgEl("path", { d: `M${x1 + dx / L * r},${y1 + dy / L * r} Q${mx},${my} ${x2 - dx / L * r},${y2 - dy / L * r}`, fill: "none",
+      stroke: KIND[e.kind] || css("--neutral"), "stroke-width": 1 + 3 * ((e.incidents || 1) / maxW), "marker-end": "url(#arr)", opacity: 0.85 }));
+    const l = label(e); if (l) svg.append(svgEl("text", { x: mx, y: my, class: "edge-lbl", "text-anchor": "middle" }, l));
+  }
+  for (const n of nodes) {
+    const [x, y] = pos[n];
+    svg.append(svgEl("circle", { cx: x, cy: y, r: 16, fill: n === highlight ? css("--critical") : css("--surface-1"), stroke: css("--text-secondary"), "stroke-width": 1.5 }));
+    svg.append(svgEl("text", { x, y: y + (y < cy ? -22 : 30), "text-anchor": "middle" }, n.length > 22 ? n.slice(0, 21) + "…" : n));
+  }
+  box.append(svg);
+  box.append(el("p", { class: "sub", text: "Arrow A → B: trouble in A started before trouble in B. Red = recurring pattern (≥3 incidents, ≥70% same order); orange = B's lines are labelled alerts; blue = they also shared a machine/item; grey = timing only. Thicker = seen in more incidents. Order in time is not proof of cause." }));
+}
+
 function renderIncidents(name) {
   const incs = (state.insights.incidents || []).filter((i) => i.dataset === name);
   const px = (state.insights.rca_scores || {})[name] || {};
@@ -425,6 +457,8 @@ function renderIncidents(name) {
   const rec = ((state.insights.correlation_graph || {})[name] || []).filter((e) => e.kind === "inferred").slice(0, 4);
   if (rec.length) note.push("Recurring order: " + rec.map((e) => `${e.source} → ${e.target} (${e.incidents}×)`).join(", ") + ".");
   $("rcaNote").textContent = note.join(" ");
+  const ge = ((state.insights.correlation_graph || {})[name] || []).slice(0, 16);
+  drawGraph($("rcaGraph"), ge, { label: (e) => `${e.incidents}×` });
   if (!incs.length) { $("incTable").replaceChildren(el("p", { class: "muted", text: "No incidents." })); return; }
   $("incTable").replaceChildren(table(["start (UTC)", "periods", "parts involved", "likely origin", "confidence"],
     incs.map((i) => ({ i, cells: [ts16(i.start), fmt(i.windows), fmt(i.involved.length), i.hypotheses[0]?.component || "—",
@@ -442,6 +476,9 @@ function showIncident(inc) {
       fmt(h.trouble_lines), h.reasons_against.join("; ") || "none"] })), { numeric: ["score", "trouble lines"] }));
   if (inc.edges.length) {
     parts.push(el("h3", { text: "Who followed whom" }));
+    const gbox = el("div", { class: "graph" });
+    drawGraph(gbox, inc.edges, { highlight: inc.hypotheses[0]?.component, label: (e) => `${Math.round(e.lag_seconds)} s` });
+    parts.push(gbox);
     const ul = el("ul", { class: "verdicts" });
     inc.edges.slice(0, 12).forEach((e) => ul.append(el("li", { text: `${e.source} → ${e.target}: ${fmt(e.lag_seconds, 3)} s later (${EDGE_NAMES[e.kind] || e.kind}${e.shared_entities ? `, ${e.shared_entities} shared` : ""})` })));
     parts.push(ul);

@@ -1,1 +1,1 @@
--e .[llm,dev]
+-e .[llm,graph,dev]

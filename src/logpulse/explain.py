@@ -84,8 +84,8 @@ KB: list[Known] = [
           "One of nova's periodic background jobs failed.", "Bug or a resource it needs was unavailable.",
           "Check which task failed in the traceback lines that follow.", "software"),
     Known("os_not_found", r"instance .* could not be found|instancenotfound|http 404|not found", "Resource not found",
-          "A request referred to a VM or resource that does not exist (anymore).",
-          "VM was already deleted, or a race between delete and another request.", "Usually harmless unless it repeats for live VMs.", "software"),
+          "Something asked for a file, VM or other resource that does not exist (anymore).",
+          "It was deleted or moved, a wrong name/path, or a race between delete and another request.", "Usually harmless unless it repeats for live VMs.", "software"),
     Known("os_no_host", r"no valid host", "No server could take the VM",
           "The scheduler found no compute host with enough capacity.", "Cluster out of CPU/RAM/disk, or filters too strict.",
           "Check free capacity on compute hosts.", "capacity"),
@@ -312,6 +312,11 @@ def llm_facts(ex: dict) -> dict:
 
 
 # --------------------------------------------------------------------------- whole-log takeaways
+def _lc(t: str) -> str:
+    """Lower-case the first letter unless it starts an acronym (VM, CPU, I/O)."""
+    return t if len(t) > 1 and (t[1].isupper() or t[1] == "/") else t[:1].lower() + t[1:]
+
+
 def _pct(a: float, b: float) -> str:
     return f"{100 * a / b:.0f}%" if b else "0%"
 
@@ -347,7 +352,7 @@ def takeaways(ds_dir: str | Path, res=None, graph=None, etype: str | None = None
             g[1] += int(r.n)
     ranked = sorted(groups.values(), key=lambda g: -g[1])[:2]
     for i, (k, n) in enumerate(ranked):
-        out.append(f"{'Most common' if i == 0 else 'Second most common'} problem: {k.title.lower()} ({n:,} lines). {k.meaning} Likely cause: {k.cause[0].lower() + k.cause[1:]}")
+        out.append(f"{'Most common' if i == 0 else 'Second most common'} problem: {k.title.lower()} ({n:,} lines). {k.meaning} Likely cause: {_lc(k.cause)}")
     failed, accepted, invalid = ssh
     if failed + invalid > 1000 and failed > 20 * max(accepted, 1):
         srcs = len(ent)
