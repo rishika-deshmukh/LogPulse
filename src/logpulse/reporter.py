@@ -160,6 +160,9 @@ def build_insights(ctx: RunContext) -> Day1Insights:
             "the traffic volume changed were not alerted.")
     summary_lines += verdicts(scores, names, {k: _etype(r) or "items" for k, r in dets.items()})
     corr = ctx.state.get("correlations", {})
+    preds = ctx.state.get("predictions", {})
+    for k, pr in preds.items():
+        summary_lines.append(f"{names.get(k, k)}, can it predict? {pr.note}")
     incidents = [i for v in corr.values()
                  for i in sorted(v["incidents"], key=lambda i: (len(i.hypotheses) < 2, -i.peak_score))[:MAX_INCIDENTS_PER_DATASET]]
     return Day1Insights(
@@ -174,6 +177,9 @@ def build_insights(ctx: RunContext) -> Day1Insights:
         incidents=incidents,
         correlation_graph={k: v["graph"] for k, v in corr.items()},
         rca_scores={k: v["proxy"] for k, v in corr.items()},
+        predictions=[x for pr in preds.values() for x in pr.predictions],
+        prediction_scores={k: {"status": pr.status, "verdict": pr.note, **pr.scores,
+                               "top_features": pr.importance} for k, pr in preds.items()},
         takeaways={k: takeaways(ctx.ds_dirs[k], dets.get(k), corr.get(k, {}).get("graph")) for k in profiles
                    if k in ctx.ds_dirs},
         trace=ctx.trace,
@@ -336,6 +342,42 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
             if e:
                 a(f"  - `{e.source_file}:{e.line_no}` `{_md_escape(e.raw, 140)}`")
     a("")
+    a("## Prediction (prediction agent)")
+    a("")
+    a("Question: standing at the end of a time slot, will a new incident start within the next 60 minutes? "
+      "Trained on the first 60% of time, tested on the rest (never seen in training). An alarm = risk in the top ~6 "
+      "slots a day of the previous week (no labels used). Chance = the same alarms slid to random times.")
+    for ds, sc in ins.prediction_scores.items():
+        a("")
+        a(f"**{ds}** ({sc['status']}): {sc['verdict']}")
+        rows = [(k, sc[k]) for k in ("model", "model_logs_only", "day1_detector", "recent_alert_rule") if k in sc]
+        if rows:
+            a("")
+            a("| Alarm source | Incidents warned early | Expected by chance | p-value | Alarms/day | Alarm precision | Median lead min |")
+            a("|---|---|---|---|---|---|---|")
+            names_ = {"model": "Predictor (all features)", "model_logs_only": "Predictor (log features only)",
+                      "day1_detector": "Day 1 anomaly detector", "recent_alert_rule": "Rule: alert in last 6 h"}
+            for k, v in rows:
+                a(f"| {names_[k]} | {v['warned_early']}/{v['incidents']} | {v['expected_by_chance']} | {v.get('p_value')} | "
+                  f"{v['alarms_per_day']} | {_fmt(v['alarm_precision'])} | {_fmt(v['median_lead_min'])} |")
+            m = sc["model"]
+            a("")
+            a(f"- Ranking quality on test: ROC AUC {m.get('roc_auc')} (0.5 = coin flip), PR AUC {m.get('pr_auc')} "
+              f"vs base rate {m.get('base_rate')}.")
+            if sc.get("curve"):
+                a("- At other alarm rates: " + "; ".join(f"{c['alarms_per_day']}/day: {c['warned_early']} vs "
+                                                         f"{c['expected_by_chance']} chance" for c in sc["curve"]))
+            t = sc.get("ttf", {})
+            a(f"- Time to failure: estimable for {t.get('estimable')} of {t.get('warnings')} warnings "
+              "(only when the trend fit has R² >= 0.6); otherwise shown as 'not estimable' rather than guessed.")
+            ta = sc.get("type_accuracy", {})
+            a(f"- Failure type ({ta.get('rule')}): right for {ta.get('correct')} of {ta.get('incidents')} test incidents.")
+            if sc.get("top_features"):
+                a("- Most useful signals (on test): " + ", ".join(f"{f}" for f, _ in sc["top_features"][:6]))
+        now = next((p for p in ins.predictions if p.dataset == ds and p.incident_id.endswith("-NOW")), None)
+        if now:
+            a(f"- Risk at end of log: **{now.risk_level}** ({now.probability:.2f}). {now.explanation}")
+    a("")
     a("## Agent trace")
     a("| Agent | Status | Seconds | LLM | Grounding | Notes |")
     a("|---|---|---|---|---|---|")
@@ -367,7 +409,8 @@ def render_checkpoint(ins: Day1Insights, ctx: RunContext) -> str:
     a("- BGL ERROR/FATAL severity over-reports real alerts ~2.8x, so raw error counts are a weak signal there.")
     a("- Root-cause ranking cannot be scored: Loghub has no root-cause ground truth. The proxy above is only a sanity check.")
     a("- Correlation is by timing and shared entities; earlier is not proof of cause.")
-    a("- Prediction and recommendations are M8–M9.")
+    a("- Prediction is weak on BGL: incidents are hard to foresee from log counts an hour ahead; see the p-values.")
+    a("- Recommendations are M9.")
     a("")
     return "\n".join(L)
 
@@ -388,7 +431,7 @@ REVIEWER_TASK = (
 )
 BANNED_JARGON = ("template", "day 1", "pipeline", "z-score", "z=", "hybrid", "isolation forest", "isolation_forest",
                  "js divergence", "js_divergence", "dataset", "upload_", "anomaly score", "fact pack",
-                 "log-analytics run", "correctly classified", "non-issue", "reliability notes", '"', "“", "”")
+                 "log-analytics run", "correctly classified", "non-issue", "reliability notes", '"', "“", "”", "_")  # "_" = leaked fact-pack key names
 
 
 def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
@@ -440,6 +483,8 @@ def reviewer_facts(ctx: RunContext, ins: Day1Insights) -> dict:
             "busy_or_quiet_periods_not_alerted": n_benign,
             "what_we_understand": ins.takeaways.get(p.dataset, []),
             "biggest_problems": incidents, "most_involved_sources": ents, "how_reliable": reliability,
+            "can_it_predict": (ctx.state["predictions"][p.dataset].note
+                               if p.dataset in ctx.state.get("predictions", {}) else None),
         })
     return {"logs": out}
 

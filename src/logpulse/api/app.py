@@ -130,6 +130,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "labelled": df["label_anomalous_count"].fillna(0).astype(int).tolist(),
         }
 
+    @app.get("/api/datasets/{name}/risk")
+    def risk(name: str, max_points: int = Query(3000, le=20000)):
+        """Predicted risk over time (test period only for trained models) + labelled incident onsets."""
+        from ..evaluate import incident_onsets, line_labelled
+
+        d = ds_dir(name)
+        p = d / "risk.parquet"
+        if not p.exists():
+            raise HTTPException(404, "no prediction yet")
+        df = pd.read_parquet(p).dropna(subset=["risk"]).reset_index(drop=True)
+        if len(df) > max_points:  # keep each bucket's max so spikes survive
+            b = (df.index // (len(df) / max_points)).astype(int)
+            df = df.loc[df.groupby(b)["risk"].idxmax()]
+        on = incident_onsets(d) if line_labelled(d) else pd.DataFrame()
+        t0 = float(df["t"].min()) if len(df) else 0
+        onsets = [int(x * 1000) for x in on["ts_epoch"]] if len(on) else []
+        return {"t": (df["t"].astype("int64") * 1000).tolist(), "risk": df["risk"].round(4).tolist(),
+                "level": df["risk_level"].tolist(), "onsets": [o for o in onsets if o >= t0 * 1000]}
+
     @app.get("/api/datasets/{name}/anomalies")
     def anomalies(name: str, classification: str | None = None, limit: int = Query(200, le=2000)):
         p = ds_dir(name) / "anomalies.json"

@@ -74,6 +74,26 @@ def incident_onsets(ds_dir: Path, quiet_gap_min: float = 60.0) -> pd.DataFrame:
     return df[gap].reset_index(drop=True)
 
 
+def _warned(alarm_t: np.ndarray, on: np.ndarray, lookback_min: float = 60.0) -> int:
+    j = np.searchsorted(alarm_t, on - lookback_min * 60, side="left")
+    ok = (j < len(alarm_t)) & (alarm_t[np.minimum(j, len(alarm_t) - 1)] < on)
+    return int(ok.sum()) if len(alarm_t) else 0
+
+
+def _shift_chance(alarm_t: np.ndarray, on: np.ndarray, t0: float, t1: float, n: int = 200,
+                  observed: int | None = None) -> float | tuple[float, float]:
+    """Chance baseline that keeps the alarms' own clustering: slide the whole alarm pattern by random offsets
+    (circularly) and count early warnings. A clustered alarm stream covers less time than scattered alarms."""
+    if not len(alarm_t) or not len(on):
+        return 0.0 if observed is None else (0.0, 1.0)
+    rng = np.random.default_rng(0)
+    span = t1 - t0
+    sims = np.array([_warned(np.sort((alarm_t - t0 + off) % span + t0), on) for off in rng.uniform(0, span, n)])
+    if observed is None:
+        return float(sims.mean())
+    return float(sims.mean()), float((1 + (sims >= observed).sum()) / (n + 1))  # one-sided p-value
+
+
 def evaluate_windows(ds_dir: str | Path, res: DetectionResult, lookback_min: float = 60.0,
                      quiet_gap_min: float = 60.0) -> tuple[list[DetectionScore], list[EarlyWarning], pd.DataFrame]:
     ds_dir = Path(ds_dir)
@@ -101,11 +121,12 @@ def evaluate_windows(ds_dir: str | Path, res: DetectionResult, lookback_min: flo
         line_recall = round(float(lab[pred].sum() / lab.sum()), 4) if lab.sum() else None
         # if the same number of alarms were fired at random times, how many onsets would get
         # an alarm in the look-back window just by luck?
-        minutes = days * 1440
-        rate = pred.sum() / minutes if minutes else 0.0
-        chance = round(len(onsets) * (1 - np.exp(-rate * lookback_min)), 1)
         leads, detected, early = [], 0, 0
         det_times = w_end[pred.to_numpy()]
+        # chance = the same alarm pattern slid to random offsets (keeps its clustering); see predictor.py
+        t_lo = pd.Timestamp(res.train_end).timestamp()
+        chance = round(_shift_chance(np.sort(det_times), onsets["ts_epoch"].to_numpy(), t_lo,
+                                     float(w_end.max()) if len(w_end) else t_lo), 1)
         for o in onsets.itertuples(index=False):
             lo, hi = o.ts_epoch - lookback_min * 60, o.ts_epoch + grace
             hits = det_times[(det_times >= lo) & (det_times <= hi)]

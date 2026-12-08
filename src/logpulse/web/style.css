@@ -77,3 +77,7 @@ h3.sec { font-size: 13px; margin: 14px 0 6px; color: var(--text-secondary); text
 .read { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--series-1); background: var(--page); font-size: 13px; }
 .read:empty { display: none; }
 .why table { margin: 6px 0; }
+
+.tiles.small { margin: 6px 0 10px; }
+.tiles.small .tile .v { font-size: 20px; }
+.lvl.HIGH { color: var(--critical); } .lvl.MEDIUM { color: var(--serious); } .lvl.LOW { color: var(--good); }

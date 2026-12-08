@@ -58,6 +58,16 @@
     <div id="valTable"></div>
   </section>
 
+  <section class="card">
+    <h2>Can it predict? (will an incident start in the next 60 minutes)</h2>
+    <p class="sub">Trained on the first 60% of the log and tested on the rest, which it never saw. An alarm is raised when risk is in the top ~6 time slots a day of the previous week. "By chance" = the same alarms moved to random times.</p>
+    <div id="predNow" class="tiles small"></div>
+    <p id="predVerdict" class="read"></p>
+    <div id="predTable"></div>
+    <div class="chart-wrap small" id="riskWrap"><canvas id="riskChart" aria-label="Predicted risk over the test period with incident starts" role="img"></canvas></div>
+    <p id="predNotes" class="sub"></p>
+  </section>
+
   <section class="grid2">
     <div class="card">
       <h2>Flagged problems</h2>

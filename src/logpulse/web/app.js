@@ -118,6 +118,7 @@ async function loadDataset(name) {
   renderRisks(name);
   renderWarnings(name);
   renderIncidents(name);
+  renderPrediction(name);
 }
 
 // ------------------------------------------------------------------ tiles
@@ -317,6 +318,56 @@ function readCharts(w) {
     + `${Math.round(100 * inReal / tot)}% of all error lines fall inside the flagged slots`
     + (inReal / tot < 0.5 ? ", so most errors are steady background noise, not incidents." : ", so the flagged slots capture most of the trouble.")
     : "What it shows: no error lines in this log.";
+}
+
+// ------------------------------------------------------------------ prediction (M8)
+const ALARM_NAMES = { model: "Predictor (all signals)", model_logs_only: "Predictor (log signals only)",
+  day1_detector: "Anomaly detector (no prediction model)", recent_alert_rule: "Simple rule: an alert in the last 6 h" };
+
+async function renderPrediction(name) {
+  const sc = (state.insights.prediction_scores || {})[name];
+  const now = (state.insights.predictions || []).find((p) => p.dataset === name && p.incident_id.endsWith("-NOW"));
+  if (state.charts.risk) { state.charts.risk.destroy(); state.charts.risk = null; }
+  if (!sc) {
+    $("predNow").replaceChildren(); $("predTable").replaceChildren(); $("predNotes").textContent = "";
+    $("predVerdict").textContent = "Not available for this report (made before prediction was added). Re-run or re-upload.";
+    $("riskWrap").hidden = true; return;
+  }
+  const tile = (l, v, d, cls = "") => el("div", { class: "tile" }, el("div", { class: "l", text: l }), el("div", { class: `v ${cls}`, text: v }), el("div", { class: "d", text: d }));
+  const kids = [];
+  if (now) {
+    kids.push(tile("Risk at the end of the log", now.risk_level, `score ${fmt(now.probability, 2)}`, `lvl ${now.risk_level}`));
+    kids.push(tile("Time to failure", now.estimated_ttf_minutes === null ? "not estimable" : `${fmt(now.estimated_ttf_minutes, 3)} min`,
+      (now.explanation || "").replace(/^.*Time to failure: /, "")));
+    if (now.predicted_failure_type) kids.push(tile("Most likely type", now.predicted_failure_type, sc.type_accuracy ? `this guess was right ${fmt(sc.type_accuracy.correct)} of ${fmt(sc.type_accuracy.incidents)} times` : "unvalidated"));
+  }
+  $("predNow").replaceChildren(...kids);
+  $("predVerdict").textContent = sc.verdict;
+  const rows = ["model", "model_logs_only", "day1_detector", "recent_alert_rule"].filter((k) => sc[k]);
+  $("predTable").replaceChildren(rows.length ? table(["alarm source", "warned before", "by chance", "p-value", "alarms / day", "median lead (min)"],
+    rows.map((k) => ({ k, cells: [ALARM_NAMES[k], `${sc[k].warned_early} of ${sc[k].incidents}`, fmt(sc[k].expected_by_chance, 3),
+      fmt(sc[k].p_value, 2), fmt(sc[k].alarms_per_day, 3), fmt(sc[k].median_lead_min, 3)] })),
+    { numeric: ["by chance", "p-value", "alarms / day", "median lead (min)"], highlight: (r) => r.k === "model" }) : el("span"));
+  const notes = [];
+  if (sc.model) notes.push(`Ranking quality on unseen data: ROC AUC ${fmt(sc.model.roc_auc, 3)} (0.5 = coin flip, 1 = perfect). p-value = chance that random alarms would do at least this well.`);
+  if (sc.ttf) notes.push(`Time to failure was estimable for ${sc.ttf.estimable} of ${sc.ttf.warnings} warnings; it is only shown when trouble is rising on a clean, steady trend.`);
+  $("predNotes").textContent = notes.join(" ");
+  let r = null;
+  try { r = await getJSON(`/api/datasets/${name}/risk`); } catch (e) { /* none */ }
+  $("riskWrap").hidden = !(r && r.t.length);
+  if (!r || !r.t.length || state.ds !== name) return;
+  const ink = css("--text-secondary"), grid = css("--grid");
+  state.charts.risk = new Chart($("riskChart"), {
+    type: "line",
+    data: { datasets: [
+      { label: "risk score", data: r.t.map((t, i) => ({ x: t, y: r.risk[i] })), borderColor: css("--series-1"), borderWidth: 1, pointRadius: 0 },
+      { label: "incident started", type: "scatter", data: r.onsets.map((t) => ({ x: t, y: 1.02 })), pointStyle: "triangle", rotation: 180,
+        pointRadius: 4, backgroundColor: css("--critical"), borderColor: css("--critical") }] },
+    options: { animation: false, maintainAspectRatio: false, parsing: false,
+      plugins: { legend: { labels: { color: ink } }, tooltip: { callbacks: { title: (it) => it.length ? fmtTime(it[0].parsed.x) + " UTC" : "" } } },
+      scales: { x: { type: "linear", min: r.t[0], max: r.t[r.t.length - 1], grid: { color: grid }, ticks: { color: ink, maxTicksLimit: 8, callback: (v) => fmtTime(v).slice(0, 10) } },
+        y: { min: 0, max: 1.05, grid: { color: grid }, ticks: { color: ink }, title: { display: true, text: "risk score", color: ink } } } },
+  });
 }
 
 // ------------------------------------------------------------------ incidents / root cause (M7)

@@ -324,6 +324,8 @@ class Day1Insights(_Model):
     correlation_graph: dict[str, list[CorrelationEdge]] = Field(default_factory=dict)  # dataset -> global edges
     rca_scores: dict[str, dict[str, Any]] = Field(default_factory=dict)        # dataset -> proxy checks
     takeaways: dict[str, list[str]] = Field(default_factory=dict)              # dataset -> plain conclusions
+    predictions: list[Prediction] = Field(default_factory=list)                 # M8: NOW + test early warnings
+    prediction_scores: dict[str, dict[str, Any]] = Field(default_factory=dict) # M8: dataset -> scores/verdict
     trace: list[AgentTrace] = Field(default_factory=list)
     summary: str = ""
     narrative: str | None = None
